@@ -18,7 +18,7 @@ const QUESTIONS = [
   'Is the demo still on for Friday?',
   'What is the risk if we skip the code review?',
   'Should I take the billing ticket or will you?',
-  'Are you an AI?',
+  'Who is taking the release notes?',
   'Any ideas for a team lunch on Thursday?',
 ];
 

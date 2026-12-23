@@ -23,7 +23,16 @@ export function instructions(agent: Agent): string {
 // Names and captions come from other people, so a line break would let them fake a line of their own.
 const flat = (text: string) => text.replace(/[\s\p{Cc}]+/gu, ' ');
 
-const asksIfAi = /(?<![a-z])(?:(?:are you|you are|you're)\s+(?:(?:really|actually|just)\s+)?(?:an?\s+)?(?:real\s+)?(?:ai|a\.i\.?|bot|robot|human|person|machine)|are you real|(?:talking|speaking)\s+(?:to|with)\s+(?:an?\s+)?(?:real\s+)?(?:ai|a\.i\.?|bot|robot|human|person|machine))(?![a-z0-9])/i;
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// The subject must be you, this or it, or the agent's name, and the noun must end the clause, so "a machine learning person" does not match.
+function asksIfAi(text: string, name: string): boolean {
+  const subject = `(?:are|aren't) you|you are|you're|(?:is|isn't) (?:this|that|it|he|she|${esc(name)})(?: thing)?|(?:talking|speaking) (?:to|with)`;
+  const filler = '(?: (?:really|actually|just|even|like|not))*';
+  const noun = '(?: an?)?(?: (?:real|actual|live|virtual))?(?: (?:ai|a\\.? ?i\\.?|artificial intelligence|(?:chat|ro)?bot|human(?: being)?|person|machine|computer|program|assistant|chatgpt|claude|real))';
+  const end = `(?= or\\b|,? (?:right|then|${esc(name)})\\b|\\s*(?:[?!,.]|$))`;
+  return new RegExp(`\\b(?:${subject})${filler}${noun}${end}`, 'iu').test(text);
+}
 
 export async function* reply(o: {
   agent: Agent;
@@ -32,7 +41,7 @@ export async function* reply(o: {
   signal: AbortSignal;
 }): AsyncIterable<string> {
   // shortcut: a second question in the same sentence is not answered, send both to the model if that annoys people
-  if (o.history.length && asksIfAi.test(flat(o.history[o.history.length - 1].text))) {
+  if (o.history.length && asksIfAi(flat(o.history[o.history.length - 1].text), flat(o.agent.name))) {
     yield 'I am an AI.';
     return;
   }

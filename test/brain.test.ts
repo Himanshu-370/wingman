@@ -180,32 +180,50 @@ test('the AI and no-invention rules come after the persona and replace the old l
 });
 
 const AI_QUESTIONS = [
-  'Are you an AI?',
-  'TARS, are you human or a bot?',
-  'wait, are you a real person?',
-  'Are you real?',
-  'am I talking to a human?',
-  'so you\'re a bot',
-  'are you actually an A.I.?',
+  'Are you an AI?', 'TARS, are you human or a bot?', 'wait, are you a real person?', 'Are you real?',
+  'am I talking to a human?', "so you're a bot", 'are you actually an A.I.?', 'Is TARS an AI?',
+  'Is this thing a bot?', 'Is this a bot?', 'Are you a chatbot?', 'Are you ChatGPT?', 'Are you a computer?',
+  'Are you an A I?', 'Are you an artificial intelligence?', 'Are you a virtual assistant?',
+  "you're not human, are you?", 'Are you a program?', 'are you an AI or a person', 'Are you an AI, TARS?',
+  'Are you a robot TARS', 'are you a human being?', 'Are you AI',
 ];
 
-for (const text of AI_QUESTIONS) {
-  test(`"${text}" gets the fixed answer without calling the model`, async () => {
-    const { model, seen } = textModel(['ok']);
-    const parts = await collect(reply({ agent, resolved: resolved(model), history: [{ speaker: 'Ana', text }], signal: new AbortController().signal }));
-    assert.deepEqual(parts, ['I am an AI.']);
-    assert.equal(seen.calls, 0);
-  });
-}
+const NOT_AI_QUESTIONS = [
+  'are you done with the AI feature?', 'Should the support bot go live on Monday?', 'are you ready?',
+  'what do you think of the new AI feature?', 'Are you a person who can take the billing ticket?',
+  'Are you a machine learning person?', 'Are you human resources?', 'Are you a bot builder on this team?',
+  'You are a machine when it comes to code reviews.', 'Are you real about the budget?',
+  'Are you real sure about Friday?', 'Are you a person I can trust with this?', 'Is it an AI feature?',
+  'Is this real progress?', 'are you an AI engineer?', 'Is that a bot problem or ours?',
+];
 
-for (const text of ['are you done with the AI feature?', 'Should the support bot go live on Monday?', 'are you ready?', 'what do you think of the new AI feature?']) {
-  test(`"${text}" goes to the model`, async () => {
+test('questions about being an AI get the fixed answer without calling the model', async () => {
+  for (const text of AI_QUESTIONS) {
     const { model, seen } = textModel(['ok']);
     const parts = await collect(reply({ agent, resolved: resolved(model), history: [{ speaker: 'Ana', text }], signal: new AbortController().signal }));
-    assert.deepEqual(parts, ['ok']);
-    assert.equal(seen.calls, 1);
-  });
-}
+    assert.deepEqual(parts, ['I am an AI.'], text);
+    assert.equal(seen.calls, 0, text);
+  }
+});
+
+test('other questions go to the model', async () => {
+  for (const text of NOT_AI_QUESTIONS) {
+    const { model, seen } = textModel(['ok']);
+    const parts = await collect(reply({ agent, resolved: resolved(model), history: [{ speaker: 'Ana', text }], signal: new AbortController().signal }));
+    assert.deepEqual(parts, ['ok'], text);
+    assert.equal(seen.calls, 1, text);
+  }
+});
+
+test('an agent name with regex characters neither throws nor breaks the match', async () => {
+  for (const name of ['C++', 'Bot (v2)', 'A[1]']) {
+    const { model, seen } = textModel(['ok']);
+    const named = { ...agent, name };
+    const parts = await collect(reply({ agent: named, resolved: resolved(model), history: [{ speaker: 'Ana', text: `Is ${name} an AI?` }], signal: new AbortController().signal }));
+    assert.deepEqual(parts, ['I am an AI.'], name);
+    assert.equal(seen.calls, 0, name);
+  }
+});
 
 test('only the last line of the history decides', async () => {
   const { model, seen } = textModel(['ok']);
