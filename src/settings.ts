@@ -30,7 +30,11 @@ export function loadSettings(dir = '.'): Settings {
   const parsed = SettingsSchema.safeParse(data);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    if (issue.code === 'unrecognized_keys') throw new Error(`${file}: field "${issue.keys[0]}" is not allowed`);
+    if (issue.code === 'unrecognized_keys') {
+      // Only plain names are shown: a key can carry escape sequences that would reach the terminal.
+      const key = /^[a-z_]{1,32}$/i.test(issue.keys[0]) ? `field "${issue.keys[0]}"` : 'an unknown field';
+      throw new Error(`${file}: ${key} is not allowed`);
+    }
     const field = issue.path.join('.');
     throw new Error(field ? `${file}: field "${field}" is missing or invalid` : `${file} must hold a list of fields`);
   }

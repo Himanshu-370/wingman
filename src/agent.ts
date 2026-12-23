@@ -7,8 +7,8 @@ export type Agent = { name: string; voice: string; humor?: number; honesty?: num
 
 // Agent files can come from strangers, so unknown fields are rejected rather than ignored.
 const FrontMatter = z.strictObject({
-  name: z.string().min(1),
-  voice: z.string().min(1).default('af_heart'),
+  name: z.string().trim().min(1).max(40).regex(/^\P{C}+$/u),
+  voice: z.string().regex(/^[a-z0-9_]+$/i).default('af_heart'),
   humor: z.number().min(0).max(100).optional(),
   honesty: z.number().min(0).max(100).optional(),
   tools: z.array(z.string()).default([]),
@@ -31,7 +31,11 @@ export function loadAgent(id: string, dir = 'agents'): Agent {
   const parsed = FrontMatter.safeParse(data);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    if (issue.code === 'unrecognized_keys') throw new Error(`${file}: field "${issue.keys[0]}" is not allowed`);
+    if (issue.code === 'unrecognized_keys') {
+      // Only plain names are shown: a key can carry escape sequences that would reach the terminal.
+      const key = /^[a-z_]{1,32}$/i.test(issue.keys[0]) ? `field "${issue.keys[0]}"` : 'an unknown field';
+      throw new Error(`${file}: ${key} is not allowed`);
+    }
     const field = issue.path.join('.');
     throw new Error(field ? `${file}: field "${field}" is missing or invalid` : `${file}: front matter is not a list of fields`);
   }

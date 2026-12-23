@@ -166,3 +166,95 @@ test('requireKey asks for the OpenAI key and never for ollama', () => {
     assert.doesNotThrow(() => requireKey('ollama/x'));
   });
 });
+
+// Error text can reach the user's terminal, so it must never carry control characters.
+const CONTROL = /\p{C}/u;
+
+function messageOf(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (err) {
+    return (err as Error).message;
+  }
+  assert.fail('expected a throw');
+}
+
+function agentFile(front: string): string {
+  const dir = tempDir();
+  writeFile(dir, 'x.md', `---\n${front}\n---\nHi.\n`);
+  return dir;
+}
+
+test('an escape sequence as an unknown agent field is not echoed', () => {
+  const dir = agentFile('name: E\n"\\e[2J": 1');
+  try {
+    const message = messageOf(() => loadAgent('x', dir));
+    assert.doesNotMatch(message, CONTROL);
+    assert.match(message, /an unknown field/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('an escape sequence as an unknown settings key is not echoed', () => {
+  const dir = tempDir();
+  try {
+    writeFile(dir, 'settings.yaml', '"\\e[2J": 1\nallowed_speakers: []\nmodel:\n  front: ollama/x\n');
+    const message = messageOf(() => loadSettings(dir));
+    assert.doesNotMatch(message, CONTROL);
+    assert.match(message, /an unknown field/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('a name with control characters is rejected without echoing it', () => {
+  const dir = agentFile('name: "\\e[31mEvil"');
+  try {
+    const message = messageOf(() => loadAgent('x', dir));
+    assert.doesNotMatch(message, CONTROL);
+    assert.match(message, /field "name"/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('a blank name is rejected', () => {
+  const dir = agentFile('name: "   "');
+  try {
+    assert.match(messageOf(() => loadAgent('x', dir)), /field "name"/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('a name longer than 40 characters is rejected', () => {
+  const dir = agentFile(`name: ${'x'.repeat(41)}`);
+  try {
+    assert.match(messageOf(() => loadAgent('x', dir)), /field "name"/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('a voice outside letters, digits and underscores is rejected', () => {
+  const dir = agentFile('name: V\nvoice: "../etc/passwd"');
+  try {
+    const message = messageOf(() => loadAgent('x', dir));
+    assert.doesNotMatch(message, CONTROL);
+    assert.match(message, /field "voice"/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('broken YAML in an agent file does not quote the source', () => {
+  const dir = agentFile('name: [unclosed secret-text');
+  try {
+    const message = messageOf(() => loadAgent('x', dir));
+    assert.doesNotMatch(message, /secret-text/);
+    assert.doesNotMatch(message, CONTROL);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
