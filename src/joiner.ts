@@ -4,7 +4,8 @@ import { playwrightHost, type PlaywrightHost } from '@vibeconferencing/calls/hos
 import type { Meeting } from './conversation.ts';
 
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
-const LEAVE_BUTTON = '[aria-label*="Leave call" i]';
+// The same two matches the library uses: its aria-label, and its tooltip fallback for a hidden toolbar.
+const LEAVE_SELECTOR = '[aria-label*="Leave call" i], [data-tooltip="Leave call"]';
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 // The Meet tab, not a tab restored by Chrome. Undefined when there is none.
@@ -18,31 +19,37 @@ function meetPage(context: BrowserContext): Page | undefined {
   });
 }
 
-// Clicks Leave through click(), then waits for the button to go. Returns whether Meet confirmed it. Never throws and never runs past 12 s.
-// No button means the bot is not in the call, so it returns at once.
-async function leaveWith(page: Page | undefined, click: () => Promise<unknown>): Promise<boolean> {
+const hasLeaveButton = (page: Page) => page.evaluate((sel) => !!document.querySelector(sel), LEAVE_SELECTOR).catch(() => false);
+
+// A DOM click, like the library's own, so it still works when the toolbar is hidden.
+const clickLeave = (page: Page) =>
+  page.evaluate((sel) => {
+    const button = document.querySelector<HTMLElement>(sel);
+    if (!button) return false;
+    button.click();
+    return true;
+  }, LEAVE_SELECTOR);
+
+// Waits up to 8 s for the button to go, then 2 s more so Meet can finish leaving before Chrome closes. Returns whether it went.
+async function confirmGone(page: Page): Promise<boolean> {
+  const gone = await page
+    .waitForFunction((sel) => !document.querySelector(sel), LEAVE_SELECTOR, { timeout: 8000 })
+    .then(
+      () => true,
+      () => false,
+    );
+  await sleep(2000);
+  return gone;
+}
+
+// Runs work, but never past 12 s, and never throws: a failure counts as false.
+async function bounded(work: () => Promise<boolean>): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const cut = new Promise<boolean>((resolve) => {
     timer = setTimeout(() => resolve(false), 12_000);
   });
-  const attempt = (async () => {
-    try {
-      if (!page || (await page.locator(LEAVE_BUTTON).count()) === 0) return false;
-      await click();
-      const gone = await page
-        .waitForFunction(() => !document.querySelector('[aria-label*="Leave call" i]'), undefined, { timeout: 8000 })
-        .then(
-          () => true,
-          () => false,
-        );
-      await sleep(2000); // closing Chrome right after the click leaves a ghost bot in the call
-      return gone;
-    } catch {
-      return false;
-    }
-  })();
   try {
-    return await Promise.race([attempt, cut]);
+    return await Promise.race([work().catch(() => false), cut]);
   } finally {
     clearTimeout(timer);
   }
@@ -75,7 +82,11 @@ export async function joinMeet(
   } catch (error) {
     // The bot may have been admitted just before the abort or failure, so leave if Meet still shows the Leave button.
     const cut = meetPage(host.context);
-    await leaveWith(cut, () => cut!.locator(LEAVE_BUTTON).first().click({ timeout: 3000 }));
+    await bounded(async () => {
+      if (!cut || !(await hasLeaveButton(cut))) return false;
+      await clickLeave(cut);
+      return confirmGone(cut);
+    });
     await host.close().catch(() => {});
     throw error;
   }
@@ -111,8 +122,19 @@ export async function joinMeet(
     async leave() {
       // Set first: leaving emits the 'left' state, which must not count as the call ending on its own.
       leaving = true;
-      // Already removed or left: the bot is out, and there is nothing to click.
-      const confirmed = ended ? true : await leaveWith(page, () => call.leave());
+      const confirmed = await bounded(async () => {
+        const found = page ? await hasLeaveButton(page) : false;
+        // Ended and no button: the bot is out.
+        if (ended && !found) return true;
+        // The library's own leave is a no-op once it considers the call over, so the page click below does the work then.
+        await call.leave().catch(() => {});
+        if (!found) {
+          await sleep(2000);
+          return false;
+        }
+        if (ended) await clickLeave(page!);
+        return confirmGone(page!);
+      });
       await host.close().catch(() => {});
       return confirmed;
     },
