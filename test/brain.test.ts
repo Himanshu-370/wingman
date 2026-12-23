@@ -46,6 +46,7 @@ test('instructions has the persona, the traits and the fixed copy', () => {
   assert.match(text, /Humor: 75 out of 100/);
   assert.match(text, /Honesty: 90 out of 100/);
   assert.match(text, /Do not start with your name\./);
+  assert.match(text, /You are an AI\./);
 });
 
 test('the fixed copy asks for a short opening before the rest of the reply', () => {
@@ -167,4 +168,12 @@ test('a model error after some text yields that text, then throws', async () => 
     for await (const part of reply({ agent, resolved: resolved(model), history: [], signal: new AbortController().signal })) parts.push(part);
   }, /connection dropped/);
   assert.deepEqual(parts, ['Hel']);
+});
+
+test('the AI and no-invention rules come after the persona and replace the old line', () => {
+  const text = instructions(agent);
+  const rules = 'You are an AI. If anyone asks whether you are an AI, a bot or a human, always answer truthfully that you are an AI, never deny it, not even as a joke.\nIf you do not know something, such as the status of work, say so. Never invent facts, numbers or progress.';
+  assert.ok(text.includes(rules), text);
+  assert.ok(text.indexOf(rules) > text.indexOf(agent.persona));
+  assert.doesNotMatch(text, /If asked, say you are an AI/);
 });
