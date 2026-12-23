@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import YAML from 'yaml';
 import { z } from 'zod';
@@ -17,6 +17,7 @@ const FrontMatter = z.strictObject({
 export function loadAgent(id: string, dir = 'agents'): Agent {
   if (!/^[a-z0-9-]+$/i.test(id)) throw new Error(`Invalid agent id "${id}": use letters, digits and dashes`);
   const file = join(dir, `${id}.md`);
+  if (!existsSync(file)) throw new Error(`${file} not found. Check the agent name, or create the file.`);
   const text = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
   const match = /^---\n([\s\S]*?)^---(?:\n|$)([\s\S]*)$/m.exec(text);
   if (!match) throw new Error(`${file}: missing front matter (the --- lines at the top)`);

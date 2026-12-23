@@ -15,6 +15,8 @@ export async function kokoroVoice(name: string): Promise<Voice> {
   // Loaded here, not at the top, so a machine without Kokoro can still use say.
   const { KokoroTTS } = await import('kokoro-js');
   const tts = await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', { dtype: 'fp32', device: 'cpu' });
+  // kokoro-js prints its whole voice table before it throws for an unknown name, so check first.
+  if (!Object.hasOwn(tts.voices, name)) throw new Error(`Kokoro has no voice named "${name}"`);
   const voice = name as KokoroVoice;
   // The first clip is slow while the model warms up, so pay that cost before the call starts.
   await tts.generate('Ready.', { voice });
