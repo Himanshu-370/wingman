@@ -20,7 +20,7 @@ export function instructions(agent: Agent): string {
 }
 
 // Names and captions come from other people, so a line break would let them fake a line of their own.
-const flat = (text: string) => text.replace(/[\r\n\u2028\u2029]+/g, ' ');
+const flat = (text: string) => text.replace(/[\s\p{Cc}]+/gu, ' ');
 
 export async function* reply(o: {
   agent: Agent;
@@ -29,7 +29,7 @@ export async function* reply(o: {
   signal: AbortSignal;
 }): AsyncIterable<string> {
   const lines = o.history.slice(-40).map((l) => `${flat(l.speaker)}: ${flat(l.text)}`);
-  const prompt = `${lines.join('\n')}\n\nReply as ${o.agent.name}.`;
+  const prompt = `${lines.join('\n')}\n\nReply as ${flat(o.agent.name)}.`;
   let failure: unknown;
   const result = streamText({
     model: o.resolved.model,

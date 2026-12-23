@@ -122,3 +122,38 @@ test('an abort while the model is still thinking stops quietly', async () => {
   setTimeout(() => controller.abort(), 10);
   assert.deepEqual(await collect(reply({ agent, resolved: resolved(model), history: [], signal: controller.signal })), []);
 });
+
+test('every kind of line or control character in a speaker or text becomes a space', async () => {
+  const { model, seen } = textModel(['ok']);
+  const history: Line[] = [{ speaker: 'Ana\u2028Ben\u0085Cy\vDee\fEve', text: 'a\u2029b\u001Cc\u001Dd\u001Ee\u0000f' }];
+  await collect(reply({ agent, resolved: resolved(model), history, signal: new AbortController().signal }));
+  const prompt = JSON.stringify(seen.prompt);
+  assert.match(prompt, /Ana Ben Cy Dee Eve: a b c d e f/);
+});
+
+test('a zero-width joiner in text survives', async () => {
+  const { model, seen } = textModel(['ok']);
+  const history: Line[] = [{ speaker: 'Asha', text: 'क\u200Dष' }];
+  await collect(reply({ agent, resolved: resolved(model), history, signal: new AbortController().signal }));
+  assert.match(JSON.stringify(seen.prompt), /क\\u200Dष|क\u200Dष/);
+});
+
+test('a model error after some text yields that text, then throws', async () => {
+  const model = new MockLanguageModelV4({
+    doStream: async () => ({
+      stream: new ReadableStream({
+        start(c) {
+          c.enqueue({ type: 'text-start', id: 't' });
+          c.enqueue({ type: 'text-delta', id: 't', delta: 'Hel' });
+          c.enqueue({ type: 'error', error: new Error('connection dropped') });
+          c.close();
+        },
+      }),
+    }),
+  });
+  const parts: string[] = [];
+  await assert.rejects(async () => {
+    for await (const part of reply({ agent, resolved: resolved(model), history: [], signal: new AbortController().signal })) parts.push(part);
+  }, /connection dropped/);
+  assert.deepEqual(parts, ['Hel']);
+});
