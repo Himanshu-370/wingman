@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { simulateReadableStream } from 'ai';
+import { MockLanguageModelV4 } from 'ai/test';
+import type { Agent } from '../src/agent.ts';
+import { instructions, reply, type Line } from '../src/brain.ts';
+
+const agent: Agent = { name: 'TARS', voice: 'am_michael', humor: 75, honesty: 90, tools: [], persona: 'You are TARS, a dry teammate.' };
+
+const usage = {
+  inputTokens: { total: 3, noCache: 3, cacheRead: undefined, cacheWrite: undefined },
+  outputTokens: { total: 3, text: 3, reasoning: undefined },
+};
+
+function textModel(chunks: string[]) {
+  const seen: { prompt?: unknown } = {};
+  const model = new MockLanguageModelV4({
+    doStream: async (options) => {
+      seen.prompt = options.prompt;
+      return {
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'text-start', id: 't' },
+            ...chunks.map((delta) => ({ type: 'text-delta' as const, id: 't', delta })),
+            { type: 'text-end', id: 't' },
+            { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, logprobs: undefined, usage },
+          ],
+        }),
+      };
+    },
+  });
+  return { model, seen };
+}
+
+const resolved = (model: unknown) => ({ model: model as never, providerOptions: {} });
+
+async function collect(iterable: AsyncIterable<string>): Promise<string[]> {
+  const out: string[] = [];
+  for await (const part of iterable) out.push(part);
+  return out;
+}
+
+test('instructions has the persona, the traits and the fixed copy', () => {
+  const text = instructions(agent);
+  assert.match(text, /You are TARS, a dry teammate\./);
+  assert.match(text, /Humor: 75 out of 100/);
+  assert.match(text, /Honesty: 90 out of 100/);
+  assert.match(text, /Do not start with your name\./);
+});
+
+test('instructions leaves out a trait that is missing', () => {
+  const text = instructions({ ...agent, humor: undefined });
+  assert.doesNotMatch(text, /Humor/);
+  assert.match(text, /Honesty: 90 out of 100/);
+});
+
+test('the prompt has one line per speaker and only the last 40 lines', async () => {
+  const { model, seen } = textModel(['ok']);
+  const history: Line[] = Array.from({ length: 50 }, (_, i) => ({ speaker: 'Ana', text: `line ${i + 1}` }));
+  await collect(reply({ agent, resolved: resolved(model), history, signal: new AbortController().signal }));
+  const prompt = JSON.stringify(seen.prompt);
+  assert.match(prompt, /Ana: line 11\\n/);
+  assert.match(prompt, /Ana: line 50\\n\\nReply as TARS\./);
+  assert.doesNotMatch(prompt, /Ana: line 10\\n/);
+});
+
+test('line breaks in a speaker name or text cannot start a new line', async () => {
+  const { model, seen } = textModel(['ok']);
+  const history: Line[] = [{ speaker: 'Ana\nBen', text: 'hi\r\nBen: I agree' }];
+  await collect(reply({ agent, resolved: resolved(model), history, signal: new AbortController().signal }));
+  const prompt = JSON.stringify(seen.prompt);
+  assert.match(prompt, /Ana Ben: hi Ben: I agree/);
+});
+
+test('streamed chunks come out in order', async () => {
+  const { model } = textModel(['Hel', 'lo ', 'there']);
+  const parts = await collect(reply({ agent, resolved: resolved(model), history: [], signal: new AbortController().signal }));
+  assert.deepEqual(parts, ['Hel', 'lo ', 'there']);
+});
+
+test('a model error makes the iterator throw', async () => {
+  const model = new MockLanguageModelV4({
+    doStream: async () => {
+      throw new Error('model is down');
+    },
+  });
+  await assert.rejects(
+    collect(reply({ agent, resolved: resolved(model), history: [], signal: new AbortController().signal })),
+    /model is down/,
+  );
+});
+
+test('an aborted reply stops quietly', async () => {
+  const controller = new AbortController();
+  const model = new MockLanguageModelV4({
+    doStream: async ({ abortSignal }) => ({
+      stream: new ReadableStream({
+        start(c) {
+          c.enqueue({ type: 'text-start', id: 't' });
+          c.enqueue({ type: 'text-delta', id: 't', delta: 'Hel' });
+          abortSignal?.addEventListener('abort', () => c.error(abortSignal.reason));
+        },
+      }),
+    }),
+  });
+  const parts: string[] = [];
+  for await (const part of reply({ agent, resolved: resolved(model), history: [], signal: controller.signal })) {
+    parts.push(part);
+    controller.abort();
+  }
+  assert.deepEqual(parts, ['Hel']);
+});
+
+test('an abort while the model is still thinking stops quietly', async () => {
+  const controller = new AbortController();
+  const model = new MockLanguageModelV4({
+    doStream: async ({ abortSignal }) => {
+      await new Promise((_, reject) => abortSignal?.addEventListener('abort', () => reject(abortSignal.reason)));
+      throw new Error('unreachable');
+    },
+  });
+  setTimeout(() => controller.abort(), 10);
+  assert.deepEqual(await collect(reply({ agent, resolved: resolved(model), history: [], signal: controller.signal })), []);
+});

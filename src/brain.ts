@@ -1,0 +1,49 @@
+import { streamText } from 'ai';
+import type { Agent } from './agent.ts';
+import type { resolveModel } from './models.ts';
+
+export type Line = { speaker: string; text: string };
+
+const fixed = `You are in a live video call and everything you write is spoken aloud.
+Answer in one or two short sentences. No lists, markdown or emoji.
+Do not start with your name.
+The transcript comes from automatic captions and may have mistakes, including in your own name.
+You have no tools yet. Never claim you did or looked up something.
+If asked, say you are an AI.`;
+
+export function instructions(agent: Agent): string {
+  const traits = [
+    agent.humor === undefined ? '' : `Humor: ${agent.humor} out of 100`,
+    agent.honesty === undefined ? '' : `Honesty: ${agent.honesty} out of 100`,
+  ].filter(Boolean);
+  return [agent.persona, ...traits, fixed].join('\n');
+}
+
+// Names and captions come from other people, so a line break would let them fake a line of their own.
+const flat = (text: string) => text.replace(/[\r\n\u2028\u2029]+/g, ' ');
+
+export async function* reply(o: {
+  agent: Agent;
+  resolved: ReturnType<typeof resolveModel>;
+  history: Line[];
+  signal: AbortSignal;
+}): AsyncIterable<string> {
+  const lines = o.history.slice(-40).map((l) => `${flat(l.speaker)}: ${flat(l.text)}`);
+  const prompt = `${lines.join('\n')}\n\nReply as ${o.agent.name}.`;
+  let failure: unknown;
+  const result = streamText({
+    model: o.resolved.model,
+    providerOptions: o.resolved.providerOptions,
+    instructions: instructions(o.agent),
+    prompt,
+    abortSignal: o.signal,
+    maxOutputTokens: 300,
+    maxRetries: 1,
+    // streamText hides errors unless told. An abort ends the stream without calling this.
+    onError: ({ error }) => {
+      failure = error;
+    },
+  });
+  for await (const text of result.textStream) yield text;
+  if (failure) throw failure;
+}
