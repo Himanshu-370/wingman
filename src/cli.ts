@@ -2,6 +2,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
+import { parseArgs as parseFlags } from 'node:util';
 import { generateText } from 'ai';
 import { loadAgent } from './agent.ts';
 import { reply } from './brain.ts';
@@ -29,7 +30,13 @@ function clean(text: string, max = 1000): string {
 const detail = (error: unknown, max = 200) => clean(error instanceof Error ? error.message : String(error), max);
 
 function parseArgs(argv: string[]): { agentId: string; link: string } {
-  const [command, agentId, link, ...rest] = argv;
+  let positionals: string[];
+  try {
+    ({ positionals } = parseFlags({ args: argv, allowPositionals: true }));
+  } catch {
+    throw new Error(USAGE); // an unknown flag
+  }
+  const [command, agentId, link, ...rest] = positionals;
   if (command !== 'join' || !agentId || !link || rest.length) throw new Error(USAGE);
   return { agentId, link };
 }
@@ -65,7 +72,7 @@ async function main(): Promise<void> {
   } catch (error) {
     const name = front.slice(front.indexOf('/') + 1);
     const hint = front.startsWith('ollama/') ? ` Check that Ollama is running and that ${name} is pulled (ollama pull ${name}).` : '';
-    throw new Error(`Front model ${front} did not answer: ${detail(error).replace(/\.+$/, '')}.${hint}`);
+    throw new Error(`Front model ${front} did not answer: ${detail(error, 120).replace(/\.+$/, '')}.${hint}`);
   }
 
   console.log(`Loading the ${agent.voice} voice. The first run downloads 326 MB.`);
@@ -118,11 +125,15 @@ async function main(): Promise<void> {
     conversation?.heard(u).catch((error) => onLog('error', { where: 'heard', message: detail(error) }));
   });
 
-  async function finish(m: Meeting, code: number): Promise<void> {
-    const limit = setTimeout(() => {
-      console.error('Leaving took over 15 s, exiting.');
+  // Starts when leaving starts. unref: it only fires if something else keeps Node alive, such as a leave that never returns.
+  const deadline = () => {
+    setTimeout(() => {
+      console.error('Still shutting down after 15 s, exiting.');
       process.exit(1);
-    }, 15_000);
+    }, 15_000).unref();
+  };
+
+  async function finish(m: Meeting, code: number): Promise<void> {
     turns.stop();
     conversation?.stop();
     const confirmed = await m.leave();
@@ -137,7 +148,6 @@ async function main(): Promise<void> {
       log('summary', { heard, replies: 0 });
     }
     console.log(`Log: ${file}`);
-    clearTimeout(limit);
     process.exitCode = code;
     rl?.close();
   }
@@ -146,6 +156,7 @@ async function main(): Promise<void> {
   const stop = () => {
     if (stopping) return;
     stopping = true;
+    deadline();
     if (!meeting) {
       console.log('Cancelling the join...');
       controller.abort();
@@ -155,15 +166,14 @@ async function main(): Promise<void> {
     void finish(meeting, 0);
   };
 
-  // An unexpected error after joining must still leave the call before exiting.
+  // An unexpected error must not cut a leave short, and after joining it must still leave the call.
   const crash = (error: unknown) => {
     console.error(detail(error, 300));
-    if (meeting && !stopping) {
-      stopping = true;
-      void finish(meeting, 1);
-    } else {
-      process.exit(1);
-    }
+    if (stopping) return;
+    stopping = true;
+    deadline();
+    if (meeting) void finish(meeting, 1);
+    else process.exit(1);
   };
 
   // Only once the browser is about to open: before this, Ctrl+C just stops the start-up checks.
@@ -226,7 +236,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  console.error(detail(error, 300));
+  console.error(detail(error, 400));
   process.exitCode = 1;
   rl?.close();
 });
