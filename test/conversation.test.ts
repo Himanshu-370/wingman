@@ -56,13 +56,20 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fakeClip(text: string): FakeClip {
+function fakeClip(text: string): FakeClip & { fail(error: Error): void } {
   let finish!: (result: { cancelled: boolean }) => void;
-  const clip: FakeClip = {
+  let reject!: (error: Error) => void;
+  const done = new Promise<{ cancelled: boolean }>((resolve, rej) => {
+    finish = resolve;
+    reject = rej;
+  });
+  done.catch(() => {}); // as in the library: a caller needn't await it
+  const clip = {
     text,
     cancelled: false,
-    done: new Promise((resolve) => (finish = resolve)),
+    done,
     end: () => finish({ cancelled: false }),
+    fail: (error: Error) => reject(error),
     async cancel() {
       clip.cancelled = true;
       finish({ cancelled: true });
@@ -71,11 +78,17 @@ function fakeClip(text: string): FakeClip {
   return clip;
 }
 
-function setup(think: Think, others: () => Promise<number> = async () => 2) {
+function setup(think: Think, others: () => Promise<number> = async () => 2, logThrows = false) {
   const clips: FakeClip[] = [];
   const logs: Entry[] = [];
   const synth: string[] = [];
-  const hooks: { voiceGate?: Promise<void>; voiceFail?: Error; playGate?: Promise<void> } = {};
+  const hooks: {
+    voiceGate?: Promise<void>;
+    voiceFail?: Error;
+    playGate?: Promise<void>;
+    playFail?: Error;
+    doneFail?: Error;
+  } = {};
   const voice: Voice = {
     async synthesize(text) {
       synth.push(text);
@@ -91,7 +104,16 @@ function setup(think: Think, others: () => Promise<number> = async () => 2) {
   const meeting: Meeting = {
     async play(wav) {
       await hooks.playGate;
+      if (hooks.playFail) {
+        const error = hooks.playFail;
+        hooks.playFail = undefined;
+        throw error;
+      }
       const clip = fakeClip(wav.toString());
+      if (hooks.doneFail) {
+        clip.fail(hooks.doneFail);
+        hooks.doneFail = undefined;
+      }
       clips.push(clip);
       return clip;
     },
@@ -107,9 +129,47 @@ function setup(think: Think, others: () => Promise<number> = async () => 2) {
     think,
     log: (type, data) => {
       logs.push({ type, data: data as Record<string, unknown> });
+      if (logThrows) throw new Error('disk full');
     },
   });
   return { conv, clips, logs, synth, hooks };
+}
+
+// Queues like the real library's speak(): each clip waits its turn on a promise chain and the handle comes back at once.
+function queuedMeeting() {
+  let queue: Promise<void> = Promise.resolve();
+  const started: string[] = [];
+  const clips: FakeClip[] = [];
+  const meeting: Meeting = {
+    async play(wav) {
+      const text = wav.toString();
+      let finish!: (result: { cancelled: boolean }) => void;
+      const done = new Promise<{ cancelled: boolean }>((resolve) => (finish = resolve));
+      done.catch(() => {});
+      const clip: FakeClip = {
+        text,
+        cancelled: false,
+        done,
+        end: () => finish({ cancelled: false }),
+        async cancel() {
+          clip.cancelled = true;
+          finish({ cancelled: true });
+        },
+      };
+      queue = queue.then(() => {
+        if (clip.cancelled) return;
+        started.push(text);
+        return done.then(() => undefined);
+      });
+      clips.push(clip);
+      return clip;
+    },
+    otherPeople: async () => 2,
+    async leave() {
+      return true;
+    },
+  };
+  return { meeting, started, clips };
 }
 
 timed('plays two sentences in order and synthesizes the second before the first ends', async () => {
@@ -517,4 +577,102 @@ timed('logs first-sound once, even when the first clip ends before the next sent
   clips[1].end();
   await answer;
   assert.equal(logs.filter((l) => l.type === 'first-sound').length, 1);
+});
+
+timed('an abort cancels a queued clip before the library starts it, and the next answer plays', async () => {
+  const { meeting, started, clips } = queuedMeeting();
+  const seen: Line[][] = [];
+  const conv = new Conversation({
+    agentName: 'TARS',
+    meeting,
+    voice: { async synthesize(text) { return Buffer.from(text); } },
+    think: (history) => {
+      seen.push(history);
+      return seen.length === 1 ? lines('One. ', 'Two.') : lines('Three.');
+    },
+    log: () => {},
+  });
+  const first = conv.heard(say('TARS, a'));
+  await settle();
+  assert.deepEqual(started, ['One.']);
+  const second = conv.heard(say('TARS, b'));
+  await first;
+  await settle();
+  clips[2].end();
+  await second;
+  assert.deepEqual(started, ['One.', 'Three.']);
+});
+
+timed('a log that throws neither rejects heard(), stops an interruption, nor blocks the next answer', async (t) => {
+  let call = 0;
+  const { conv, clips } = setup(
+    (_history, signal) => {
+      call += 1;
+      if (call === 1) return lines('Hi.');
+      if (call === 2) return answerUntilAborted(signal);
+      return lines('Yes.');
+    },
+    undefined,
+    true,
+  );
+  const first = conv.heard(say('TARS, a'));
+  await settle();
+  clips[0].end();
+  await first;
+  const second = conv.heard(say('TARS, b'));
+  await settle();
+  conv.speaking('Ben', true);
+  t.mock.timers.tick(500);
+  await settle();
+  assert.equal(clips[1].cancelled, true);
+  await second;
+  const third = conv.heard(say('TARS, c'));
+  await settle();
+  clips[2].end();
+  await third;
+  assert.equal(clips.length, 3);
+});
+
+timed('a play() that rejects is logged, is not in history, and the next request still works', async () => {
+  const seen: Line[][] = [];
+  const { conv, clips, logs, hooks } = setup((history) => {
+    seen.push(history);
+    return seen.length === 1 ? lines('Bad.') : lines('Good.');
+  });
+  hooks.playFail = new Error('call ended');
+  await conv.heard(say('TARS, a'));
+  assert.deepEqual(
+    logs.filter((l) => l.type === 'error').map((l) => l.data.where),
+    ['play'],
+  );
+  const second = conv.heard(say('TARS, b'));
+  await settle();
+  assert.deepEqual(
+    seen[1].map((l) => l.text),
+    ['TARS, a', 'TARS, b'],
+  );
+  clips[0].end();
+  await second;
+});
+
+timed('a clip whose done() rejects is logged, is not in history, and the next request still works', async () => {
+  const seen: Line[][] = [];
+  const { conv, clips, logs, hooks } = setup((history) => {
+    seen.push(history);
+    return seen.length === 1 ? lines('Bad.') : lines('Good.');
+  });
+  hooks.doneFail = new Error('playback broke');
+  await conv.heard(say('TARS, a'));
+  assert.deepEqual(
+    logs.filter((l) => l.type === 'error').map((l) => l.data.where),
+    ['done'],
+  );
+  const second = conv.heard(say('TARS, b'));
+  await settle();
+  assert.deepEqual(
+    seen[1].map((l) => l.text),
+    ['TARS, a', 'TARS, b'],
+  );
+  clips[1].end();
+  await second;
 });

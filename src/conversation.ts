@@ -5,6 +5,7 @@ import type { Utterance } from './turns.ts';
 import type { Voice } from './voice.ts';
 
 export interface Meeting {
+  // Must queue the clip and return its handle without waiting for anything else: a clip cannot be cancelled before then.
   play(wav: Buffer): Promise<{ done: Promise<{ cancelled: boolean }>; cancel(): Promise<void> }>;
   otherPeople(): Promise<number>;
   leave(): Promise<boolean>;
@@ -46,7 +47,17 @@ export class Conversation {
   private stopped = false;
 
   constructor(o: Options) {
-    this.o = o;
+    // A log that throws (a full disk, say) must not reject heard() or kill the process from a timer.
+    this.o = {
+      ...o,
+      log: (type, data) => {
+        try {
+          o.log(type, data);
+        } catch {
+          // ignored on purpose
+        }
+      },
+    };
   }
 
   async heard(u: Utterance): Promise<void> {
