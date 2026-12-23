@@ -31,3 +31,12 @@ test('handles multi-word names, digits, accents and regex characters', () => {
   assert.equal(shouldAnswer('hi R2.D2', 'R2.D2', 3), true);
   assert.equal(shouldAnswer('hi R2xD2', 'R2.D2', 3), false);
 });
+
+test('does not match a name whose last letter has a combining mark', () => {
+  assert.equal(shouldAnswer('रवी आया', 'रव', 3), false);
+  assert.equal(shouldAnswer('Ana\u0303', 'Ana', 3), false);
+});
+
+test('matches a name with a combining mark when it is said as a word', () => {
+  assert.equal(shouldAnswer('रवी, आओ', 'रवी', 3), true);
+});

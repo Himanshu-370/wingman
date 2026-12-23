@@ -58,3 +58,13 @@ test('closes the source when the consumer stops early', async () => {
   for await (const _ of sentences(live())) break;
   assert.equal(closed, true);
 });
+
+test('ends a sentence after a closing quote or bracket', async () => {
+  assert.deepEqual(await collect(['He said "hi." Then left.']), ['He said "hi."', 'Then left.']);
+  assert.deepEqual(await collect(['He said "hi.', '" Then left.']), ['He said "hi."', 'Then left.']);
+  assert.deepEqual(await collect(['See (Dr. Lee.) Next.']), ['See (Dr. Lee.)', 'Next.']);
+});
+
+test('keeps an abbreviation together when the period arrives in its own chunk', async () => {
+  assert.deepEqual(await collect(['Ask Dr', '. Lee is here.']), ['Ask Dr. Lee is here.']);
+});

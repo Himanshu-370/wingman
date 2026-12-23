@@ -1,11 +1,10 @@
 const abbreviations = new Set(['mr', 'mrs', 'ms', 'dr', 'st', 'vs', 'e.g', 'i.e']);
 
-// Index just past the first sentence end in text, or -1. A mark only ends a sentence when whitespace follows it.
+// Index of the whitespace that ends the first sentence in text, or -1. The mark may be followed by closing quotes or brackets.
 function boundary(text: string): number {
-  for (const m of text.matchAll(/[.!?]\s/g)) {
-    const i = m.index;
-    const word = text.slice(0, i).match(/\S*$/)?.[0].toLowerCase() ?? '';
-    if (!abbreviations.has(word)) return i + 1;
+  for (const m of text.matchAll(/[.!?]["'”’)\]]*\s/g)) {
+    const word = text.slice(0, m.index).match(/[^\s"'“”‘’()[\]]*$/)?.[0].toLowerCase() ?? '';
+    if (!abbreviations.has(word)) return m.index + m[0].length - 1;
   }
   return -1;
 }
