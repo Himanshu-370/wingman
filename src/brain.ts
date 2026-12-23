@@ -23,12 +23,19 @@ export function instructions(agent: Agent): string {
 // Names and captions come from other people, so a line break would let them fake a line of their own.
 const flat = (text: string) => text.replace(/[\s\p{Cc}]+/gu, ' ');
 
+const asksIfAi = /(?<![a-z])(?:(?:are you|you are|you're)\s+(?:(?:really|actually|just)\s+)?(?:an?\s+)?(?:real\s+)?(?:ai|a\.i\.?|bot|robot|human|person|machine)|are you real|(?:talking|speaking)\s+(?:to|with)\s+(?:an?\s+)?(?:real\s+)?(?:ai|a\.i\.?|bot|robot|human|person|machine))(?![a-z0-9])/i;
+
 export async function* reply(o: {
   agent: Agent;
   resolved: ReturnType<typeof resolveModel>;
   history: Line[];
   signal: AbortSignal;
 }): AsyncIterable<string> {
+  // shortcut: a second question in the same sentence is not answered, send both to the model if that annoys people
+  if (o.history.length && asksIfAi.test(flat(o.history[o.history.length - 1].text))) {
+    yield 'I am an AI.';
+    return;
+  }
   const lines = o.history.slice(-40).map((l) => `${flat(l.speaker)}: ${flat(l.text)}`);
   const prompt = `${lines.join('\n')}\n\nReply as ${flat(o.agent.name)}.`;
   let failure: unknown;

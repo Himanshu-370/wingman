@@ -13,9 +13,10 @@ const usage = {
 };
 
 function textModel(chunks: string[]) {
-  const seen: { prompt?: unknown } = {};
+  const seen: { prompt?: unknown; calls: number } = { calls: 0 };
   const model = new MockLanguageModelV4({
     doStream: async (options) => {
+      seen.calls++;
       seen.prompt = options.prompt;
       return {
         stream: simulateReadableStream({
@@ -176,4 +177,43 @@ test('the AI and no-invention rules come after the persona and replace the old l
   assert.ok(text.includes(rules), text);
   assert.ok(text.indexOf(rules) > text.indexOf(agent.persona));
   assert.doesNotMatch(text, /If asked, say you are an AI/);
+});
+
+const AI_QUESTIONS = [
+  'Are you an AI?',
+  'TARS, are you human or a bot?',
+  'wait, are you a real person?',
+  'Are you real?',
+  'am I talking to a human?',
+  'so you\'re a bot',
+  'are you actually an A.I.?',
+];
+
+for (const text of AI_QUESTIONS) {
+  test(`"${text}" gets the fixed answer without calling the model`, async () => {
+    const { model, seen } = textModel(['ok']);
+    const parts = await collect(reply({ agent, resolved: resolved(model), history: [{ speaker: 'Ana', text }], signal: new AbortController().signal }));
+    assert.deepEqual(parts, ['I am an AI.']);
+    assert.equal(seen.calls, 0);
+  });
+}
+
+for (const text of ['are you done with the AI feature?', 'Should the support bot go live on Monday?', 'are you ready?', 'what do you think of the new AI feature?']) {
+  test(`"${text}" goes to the model`, async () => {
+    const { model, seen } = textModel(['ok']);
+    const parts = await collect(reply({ agent, resolved: resolved(model), history: [{ speaker: 'Ana', text }], signal: new AbortController().signal }));
+    assert.deepEqual(parts, ['ok']);
+    assert.equal(seen.calls, 1);
+  });
+}
+
+test('only the last line of the history decides', async () => {
+  const { model, seen } = textModel(['ok']);
+  const history: Line[] = [
+    { speaker: 'Ana', text: 'Are you an AI?' },
+    { speaker: 'Ben', text: 'Should the bot go live on Monday?' },
+  ];
+  const parts = await collect(reply({ agent, resolved: resolved(model), history, signal: new AbortController().signal }));
+  assert.deepEqual(parts, ['ok']);
+  assert.equal(seen.calls, 1);
 });
