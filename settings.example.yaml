@@ -1,0 +1,6 @@
+# Copy this file to settings.yaml and edit it. settings.yaml stays on your machine.
+allowed_speakers: [Your Name]   # who may trigger actions
+model:
+  front: ollama/qwen3.5:4b      # small, fast model that runs locally
+  # front: anthropic/claude-haiku-5-5   # hosted alternative, needs ANTHROPIC_API_KEY in keys.env
+tools: {}                        # for example: calendar: <how to start this MCP server>
