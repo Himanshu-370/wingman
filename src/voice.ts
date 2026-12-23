@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { KokoroTTS } from 'kokoro-js';
+import type { KokoroTTS } from 'kokoro-js';
 
 export interface Voice {
   synthesize(text: string): Promise<Buffer>;
@@ -12,6 +12,8 @@ export interface Voice {
 type KokoroVoice = NonNullable<NonNullable<Parameters<KokoroTTS['generate']>[1]>['voice']>;
 
 export async function kokoroVoice(name: string): Promise<Voice> {
+  // Loaded here, not at the top, so a machine without Kokoro can still use say.
+  const { KokoroTTS } = await import('kokoro-js');
   const tts = await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', { dtype: 'q8', device: 'cpu' });
   const voice = name as KokoroVoice;
   // The first clip is slow while the model warms up, so pay that cost before the call starts.

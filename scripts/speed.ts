@@ -48,13 +48,16 @@ async function firstSentenceMs(modelId: string): Promise<number> {
   let text = '';
   for await (const chunk of result.textStream) {
     text += chunk;
-    if (/[.!?]/.test(text)) {
+    // Needs whitespace after the mark so "3.5" and "e.g." do not end the sentence early.
+    if (/[.!?]\s/.test(text)) {
       const ms = performance.now() - start;
       abort.abort();
       return ms;
     }
   }
-  throw failure ?? new Error('reply ended before a full sentence');
+  if (failure) throw failure;
+  if (text.trim()) return performance.now() - start; // a reply that ends without a following space
+  throw new Error('reply was empty');
 }
 
 async function voiceMs(voice: Voice): Promise<number> {
