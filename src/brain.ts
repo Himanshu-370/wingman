@@ -5,7 +5,7 @@ import type { resolveModel } from './models.ts';
 export type Line = { speaker: string; text: string };
 
 const fixed = `You are in a live video call and everything you write is spoken aloud.
-Answer in one or two short sentences. No lists, markdown or emoji.
+Open with a natural reply of two to five words that ends the sentence, then add one or two short sentences. No lists, markdown or emoji.
 Do not start with your name.
 The transcript comes from automatic captions and may have mistakes, including in your own name.
 You have no tools yet. Never claim you did or looked up something.

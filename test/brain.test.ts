@@ -48,6 +48,17 @@ test('instructions has the persona, the traits and the fixed copy', () => {
   assert.match(text, /Do not start with your name\./);
 });
 
+test('the fixed copy asks for a short opening before the rest of the reply', () => {
+  const text = instructions(agent);
+  assert.ok(
+    text.includes(
+      'Open with a natural reply of two to five words that ends the sentence, then add one or two short sentences. No lists, markdown or emoji.\nDo not start with your name.',
+    ),
+    text,
+  );
+  assert.doesNotMatch(text, /Answer in one or two short sentences/);
+});
+
 test('instructions leaves out a trait that is missing', () => {
   const text = instructions({ ...agent, humor: undefined });
   assert.doesNotMatch(text, /Humor/);
