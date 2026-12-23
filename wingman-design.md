@@ -187,8 +187,8 @@ Open Meetings uses its own transcription for calls without captions, such as pho
 | A guest bot can join Meet | Worked once; a second attempt was blocked by Google |
 | A bot can hear the call | Tested: captions arrive under the right name. Word accuracy not scored |
 | The calls library works on your Mac | Tested 2026-12-23: 2 of 2 guest joins, spoke, left cleanly after a fix |
-| Kokoro is fast enough from Node | **Not checked** |
-| A local front model is fast enough on your Mac (M5, 16 GB) | **Not checked**. Open Meetings found that a model that thinks out loud first is a poor fit for the front |
+| Kokoro is fast enough from Node | Measured 2026-12-23 on an M5: full-size model 0.41 s for 2 words, 0.65 s for 7, 0.83 s for 10. The compressed model takes twice as long. Chosen: full size (326 MB), with replies that open with a few words |
+| A local front model is fast enough on your Mac (M5, 16 GB) | Measured: `qwen3.5:4b` with thinking off takes 0.55 s to its first sentence, 0.77 s at worst. Answer quality not judged. Open Meetings found that a model that thinks out loud first is a poor fit for the front |
 
 ## 11. Build order
 
