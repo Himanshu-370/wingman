@@ -1,0 +1,254 @@
+# Wingman: system design (approved 2026-12-23)
+
+Only the throwaway joining test is built. Items marked **(proposed)** are my calls and you can change them.
+
+## 1. What it is
+
+An open-source tool. You describe an agent in a text file, give it a meeting link, and it joins the call as a named participant. It listens, answers out loud, and does small jobs.
+
+**Goals**
+- Setup a stranger can follow from a post on X.
+- Runs on your own machine, open source, free or cheap.
+- Bring your own model: an API key or a local model.
+- Agents are saved and easy to share.
+- Feels like a teammate, not a command bot.
+
+**Not in version 1 (proposed):** Teams, a hosted service, accounts, video avatar, screen sharing, several agents in one call.
+
+## 2. What you would do (command line first, agreed)
+
+```
+wingman new standup                            # creates the agent file
+# edit agents/standup.md
+wingman join standup https://meet.google.com/... # a Chrome window joins the call
+```
+
+You admit the bot, talk to it by name, and press Ctrl+C to make it leave.
+
+## 3. The agent file
+
+An agent is one markdown file (agreed). The top part holds settings, the rest says who it is in plain English.
+
+```markdown
+---
+name: TARS
+voice: <kokoro voice>
+humor: 75
+honesty: 90
+tools: [calendar, github]
+---
+You are TARS, a dry, helpful teammate in our daily standup.
+Keep answers to one or two sentences.
+```
+
+Anything personal stays out of it, so the file is safe to share **(proposed)**:
+
+```
+agents/standup.md   shareable
+settings.yaml       yours: your name in calls, models, tool connections (git-ignored)
+keys.env            API keys (git-ignored)
+```
+
+```yaml
+# settings.yaml
+allowed_speakers: [Your Name]         # who may trigger actions
+model:
+  front: <small fast model>          # ollama/..., anthropic/..., openai/...
+  back: <stronger model>             # may be the same as front
+tools:
+  calendar: <how to start this MCP server>
+```
+
+An agent file can only name tools, never say how to run them. So a downloaded agent cannot start programs on your Mac.
+
+## 4. Architecture
+
+```
+                 agents/standup.md + settings.yaml       
+                        |
+   +--------------------v---------------------------------------+
+   |  Wingman runner (we write this, one local Node process)    |
+   |                                                            |
+   |  Listener -> Gate -> Brain -> Voice                        |
+   |  captions    speak?  model +  text to                      |
+   |  into turns          tools    audio                        |
+   +------^-----------------------|----------------|------------+
+          | captions              | MCP            | audio clip
+   +------|-----------------------v----+   +-------v------------+
+   |  Joiner: @vibeconferencing/calls  |   | calendar, GitHub   |
+   |  (existing, MIT)  <---------------+---+ (MCP servers)      |
+   +------|----------------------------+   +--------------------+
+          v
+   Chrome window on your Mac  ->  Google Meet
+```
+
+| Part | Job | Built with |
+|---|---|---|
+| Joiner | Join, read captions, play audio, leave | Existing library, behind our own small interface so it can be replaced |
+| Listener | Turn caption updates into finished sentences with a speaker; ignore the bot's own | Ours |
+| Gate | Decide whether to speak | Ours |
+| Brain | A fast front that talks and a back that calls tools (section 5) | Ours, plus an MCP client |
+| Voice | Text to speech, one sentence at a time | Kokoro, with macOS `say` as a fallback |
+
+The library is JavaScript, so the runner is Node/TypeScript **(proposed)**.
+
+## 5. One turn
+
+1. Someone says "TARS, what's open on the login fix?"
+2. Captions arrive as text with the speaker's name.
+3. The Listener waits for a pause.
+4. The Gate sees its name, so it answers.
+5. The front says "checking" and hands the question to the back.
+6. The back reads GitHub through MCP and returns the answer.
+7. The front says it. The Voice turns the first sentence into audio and the Joiner plays it while the rest is prepared.
+
+**Speed is the main risk.** The pause alone is about 1.4 seconds in Open Meetings' default, before the model or voice do anything. The two layers below are how we cover the gap. None of this is measured yet.
+
+### Two layers: a fast front and a slower back (proposed)
+
+The Brain in section 4 is split in two, so the conversation never stalls while work is being done.
+
+```
+Someone speaks
+      |
+FRONT  small, fast model: answers simple things, or says "checking"
+      |  hands over the task          ^ reports the result
+BACK   stronger model + MCP tools: reads GitHub, creates the invite
+```
+
+| | Front | Back |
+|---|---|---|
+| Model | Small and fast | Stronger, can be slow |
+| Sees | The agent file and the recent transcript | The same, plus the tools |
+| Can act | No, it only talks and hands over | Yes, within the rules in section 8 |
+
+- The front never claims a task is done until the back reports it.
+- While the back works, people can keep talking to the front.
+- If the back fails, the front says so.
+- The Gate still decides whether TARS speaks at all, including when the back's result arrives.
+- Both can be the same model, so someone with one local model can still run Wingman. It will be slower.
+
+### Tech stack
+
+| Part | Choice | Why |
+|---|---|---|
+| Language | TypeScript on Node 22+ | The calls library is JavaScript, and the AI SDK needs Node 22 |
+| Joining | `@vibeconferencing/calls` (pinned version) + `playwright-core` + your Chrome | Tested in step 0 |
+| Models | Vercel AI SDK (`ai`) with its Anthropic, OpenAI and OpenAI-compatible packages | One interface for hosted models and Ollama, with streaming |
+| Tools | `@ai-sdk/mcp` | MCP client that plugs into the same SDK |
+| Voice | `kokoro-js`, with macOS `say` as fallback | Free and local. Last published May 2025, so it sits behind our own interface |
+| Settings | `yaml` + `zod` | Read the files and give clear errors |
+| Commands and tests | Built into Node (`parseArgs`, `node:test`) | No extra packages |
+| Storage | Plain files | No database |
+
+## 6. How it hears (proposed)
+
+| | Captions (version 1) | Audio transcription (later) |
+|---|---|---|
+| How | Read Meet's live subtitles off the page | Capture the call's sound and run Whisper on your Mac |
+| Work to build | Little, the library does it | More |
+| Delay | We wait for Meet to write | We control it |
+| Knowing you've finished | Guessed from pauses in the text | Heard in the sound |
+| Accuracy | Whatever Meet gives | Depends on the Whisper model |
+| Load on your Mac | Almost none | Noticeable |
+
+Both sit behind one "hearing" interface that hands the Listener the speaker and their words, so switching does not change the rest of Wingman. We switch only if captions prove too slow or inaccurate.
+
+Open Meetings uses its own transcription for calls without captions, such as phone calls. Whether the standalone library can do it for Meet is not checked. Naming who spoke is also harder from audio than from captions.
+
+## 7. When it speaks
+
+- **Called by name:** it answers.
+- **Chiming in:** only for a question nobody answered after a long pause, and it can be switched off. It starts off **(proposed)**.
+- **Interrupted:** it stops talking.
+
+## 8. Safety
+
+- **Anyone in the call can talk to it, and captions are untrusted text.** A guest could say "TARS, delete the meeting". So only `allowed_speakers` can trigger actions, and anything that changes something or messages someone needs a yes first (agreed). A display name can be faked, so for risky actions the yes is typed in your terminal.
+- It joins visibly named as an AI. People in the call should be told it is listening.
+- Transcripts stay on your machine.
+- Keys, the browser profile and transcripts are git-ignored from the first commit.
+
+## 9. Approaches to joining a call
+
+| Approach | For | Against |
+|---|---|---|
+| **A. Use `@vibeconferencing/calls`** (recommended) | MIT, no Docker or cloud, join, hear and speak already there | Alpha; its docs say platforms can break it overnight; visible Chrome window; hears only through captions |
+| B. Write our own joiner | Full control | Weeks spent on fragile page automation that already exists |
+| C. Run on Attendee | Speaking worked in our test | Elastic License, not open source; needs Docker |
+
+**Long term (recommended, not yet agreed):** start with A and keep the Joiner behind our own interface. If the library breaks or stalls, its MIT licence lets us fork it or replace it with B. Google's own Meet Media API is not an option: it only receives audio, and a web search says it is being wound down (not checked on Google's page).
+
+## 10. What we know
+
+| Claim | Status |
+|---|---|
+| A bot can speak into a Meet call | Tested with Attendee |
+| A guest bot can join Meet | Worked once; a second attempt was blocked by Google |
+| A bot can hear the call | Tested: captions arrive under the right name. Word accuracy not scored |
+| The calls library works on your Mac | Tested 2026-12-23: 2 of 2 guest joins, spoke, left cleanly after a fix |
+| Kokoro is fast enough from Node | **Not checked** |
+| A local front model is fast enough on your Mac (M5, 16 GB) | **Not checked**. Open Meetings found that a model that thinks out loud first is a poor fit for the front |
+
+## 11. Build order
+
+One branch and pull request per phase. Each ends with a real call.
+
+### Step 0: joining test (throwaway, approved 2026-12-23)
+
+Question: does the calls library join, hear and speak well enough on your Mac?
+
+**Setup**
+- Lives in `joining-test/`, which git ignores completely.
+- `@vibeconferencing/calls` 0.1.0-alpha.2 and `playwright-core`. The library has no install scripts and drives your installed Chrome.
+- One short script: join as "TARS (AI)" as a guest, print finished sentences with speaker names, play a fixed macOS `say` line when someone says "TARS", leave on `q` or Ctrl+C.
+- The library has no reliable "finished talking" flag for captions, so the script waits for 1 second without new words.
+- You create the Meet link, admit the bot, and join from your phone or with headphones so the bot's Chrome window does not echo.
+
+**Three separate joins, a few minutes apart, same browser profile.** In each, say five normal sentences, then "Hey TARS, are you there?" five times.
+
+| Check | Pass |
+|---|---|
+| Joining | 3 out of 3, no Google block |
+| Hearing | At least 4 of 5 sentences readable, under your name, each join |
+| Name caught | At least 4 of 5, each join |
+| Speaking | You hear the line clearly, and it never answers itself |
+| Delay | Recorded by the script; you judge if it feels OK. It is a minimum, since there is no model yet |
+| Leaving | It leaves the call and Chrome closes, 3 out of 3 (Ctrl+C on the third) |
+
+**If it fails:** joining blocked, try a separate Google account for the bot (you create and sign in to it). Name misheard, accept close spellings or pick another name. Hearing bad, look at audio transcription (section 6). Library broken, discuss B.
+
+**Not covered:** the model, Kokoro, interruptions, several speakers.
+
+**Results so far (2026-12-23, 2 of 3 joins)**
+- Joining, speaking and hearing work. It never answered itself.
+- Delay with no model: 2.0 to 2.4 s after Meet showed you quiet, possibly up to 1.2 s more.
+- Leaving: wait for Meet's Leave button to disappear before closing Chrome, or a ghost TARS stays in the meeting. The library's own `leave()` does not wait.
+- **Known issue, postponed:** captions often mishear "TARS" ("haters", "Tar", "Tarsus"). Later: compare other spoken names, or accept close spellings.
+- Not done: third join, leaving with Ctrl+C, scoring caption accuracy.
+
+### Phases
+
+| Phase | You can | Done when |
+|---|---|---|
+| **1. Talk** | Start an agent from its markdown file and have a spoken conversation | It answers in character, stops when interrupted, leaves cleanly, and delay is measured |
+| **2. Act** | Ask it to look something up or do something | It reads your calendar, asks before changing anything, and refuses people not on the list |
+| **3. Share** | Give Wingman to a stranger | `wingman new`, README, two or three example agents, and someone else gets it running |
+| **Later** | | A Claude Code session as the back, better name catching, Zoom, web page, audio transcription |
+
+Phase 1 starts with a speed check of Kokoro and two or three front models on your Mac, before the rest is written. Target **(proposed)**: first sound within 3 seconds of you finishing. The joining test took 2.0 to 2.4 s with no model, possibly up to 1.2 s more, so the 1 second pause will need tuning.
+
+## 12. Decisions
+
+**Agreed**
+- Project name: Wingman. The default agent is called TARS.
+- An agent is a markdown file. Bringing your own Claude Code session comes later, as an optional back.
+- Google Meet first. Zoom later.
+- Command line first. A web page later.
+- TARS asks before it changes something or messages someone.
+
+**Agreed 2026-12-23 (final plan)**
+- Joining: approach A, behind our own interface (section 9).
+- One agent file, with personal settings kept separate (section 3).
+- The tech stack (section 5).
+- The three phases and the 3 second target (section 11).

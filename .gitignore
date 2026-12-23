@@ -1,0 +1,8 @@
+node_modules/
+keys.env
+.env*
+settings.yaml
+.wingman/
+joining-test/
+.superpowers/
+.DS_Store
