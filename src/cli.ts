@@ -116,6 +116,7 @@ async function main(): Promise<void> {
   let meeting: Meeting | undefined;
   let conversation: Conversation | undefined;
   let stopping = false;
+  let crashed = false;
   const controller = new AbortController();
 
   const turns = new Turns((u) => {
@@ -171,9 +172,10 @@ async function main(): Promise<void> {
     console.error(detail(error, 300));
     if (stopping) return;
     stopping = true;
+    crashed = true;
     deadline();
     if (meeting) void finish(meeting, 1);
-    else process.exit(1);
+    else controller.abort(); // Meet may already have admitted the bot, so let the join clean up and leave
   };
 
   // Only once the browser is about to open: before this, Ctrl+C just stops the start-up checks.
@@ -213,7 +215,7 @@ async function main(): Promise<void> {
   } catch (error) {
     if (controller.signal.aborted) {
       console.log('Join cancelled.');
-      process.exitCode = 0;
+      process.exitCode = crashed ? 1 : 0;
       rl?.close();
       return;
     }
@@ -228,7 +230,7 @@ async function main(): Promise<void> {
     log: onLog,
   });
   if (stopping) {
-    void finish(m, 0);
+    void finish(m, crashed ? 1 : 0);
     return;
   }
   console.log('In the call. Type q and Enter to leave, or press Ctrl+C.');

@@ -73,6 +73,23 @@ export function watchSpeaking(call: Call, name: string, onSpeaking: (name: strin
   call.participants().then(learn).catch(() => {}); // the event above still brings the name later
 }
 
+// Leaves the call and returns whether that was confirmed. Never throws, and takes at most 12 s.
+export function leaveCall(call: Call, page: Page | undefined, ended: () => boolean): Promise<boolean> {
+  return bounded(async () => {
+    const found = page ? await hasLeaveButton(page) : false;
+    // Ended and no button: the bot is out.
+    if (ended() && !found) return true;
+    // The library's own leave is a no-op once it considers the call over, so the page click below does the work then.
+    await call.leave().catch(() => {});
+    if (!found) {
+      await sleep(2000);
+      return false;
+    }
+    if (ended()) await clickLeave(page!);
+    return confirmGone(page!);
+  });
+}
+
 export async function joinMeet(
   link: string,
   o: {
@@ -138,19 +155,7 @@ export async function joinMeet(
     async leave() {
       // Set first: leaving emits the 'left' state, which must not count as the call ending on its own.
       leaving = true;
-      const confirmed = await bounded(async () => {
-        const found = page ? await hasLeaveButton(page) : false;
-        // Ended and no button: the bot is out.
-        if (ended && !found) return true;
-        // The library's own leave is a no-op once it considers the call over, so the page click below does the work then.
-        await call.leave().catch(() => {});
-        if (!found) {
-          await sleep(2000);
-          return false;
-        }
-        if (ended) await clickLeave(page!);
-        return confirmGone(page!);
-      });
+      const confirmed = await leaveCall(call, page, () => ended);
       await host.close().catch(() => {});
       return confirmed;
     },
