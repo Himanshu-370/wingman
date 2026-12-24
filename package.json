@@ -1,0 +1,33 @@
+{
+  "name": "wingman",
+  "version": "0.0.0",
+  "private": true,
+  "description": "AI teammates that join your video calls",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "wingman": "src/cli.ts"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.ts\"",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.127",
+    "@ai-sdk/openai": "^4.0.143",
+    "@ai-sdk/openai-compatible": "^3.0.111",
+    "@vibeconferencing/calls": "0.1.0-alpha.2",
+    "ai": "^7.1.18",
+    "kokoro-js": "^1.2.1",
+    "playwright-core": "1.66.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

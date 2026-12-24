@@ -1,0 +1,678 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import type { Line } from '../src/brain.ts';
+import { Conversation, type Meeting } from '../src/conversation.ts';
+import type { Utterance } from '../src/turns.ts';
+import type { Voice } from '../src/voice.ts';
+
+const APOLOGY = 'Sorry, I had a problem answering that.';
+
+type Think = (history: Line[], signal: AbortSignal) => AsyncIterable<string>;
+type Entry = { type: string; data: Record<string, unknown> };
+type FakeClip = {
+  text: string;
+  cancelled: boolean;
+  done: Promise<{ cancelled: boolean }>;
+  end(): void;
+  cancel(): Promise<void>;
+};
+
+// Every test gets fake timers, so nothing waits in real time.
+const timed = (name: string, body: (t: TestContext) => Promise<void>) =>
+  test(name, (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    return body(t);
+  });
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const forever = () => new Promise<never>(() => {});
+const aborted = (signal: AbortSignal) =>
+  new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+// Lets queued promise callbacks run. Only setTimeout is mocked, so this is real.
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+async function* lines(...parts: string[]): AsyncGenerator<string> {
+  yield* parts;
+}
+
+// What a real model does when its call is aborted: the stream throws.
+async function* answerUntilAborted(signal: AbortSignal): AsyncGenerator<string> {
+  yield 'One. ';
+  await aborted(signal);
+  throw new Error('aborted');
+}
+
+async function* failing(): AsyncGenerator<string> {
+  throw new Error('model down');
+}
+
+const say = (text: string, speaker = 'Ana'): Utterance => ({ speaker, text, changedAt: Date.now() });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+function fakeClip(text: string): FakeClip & { fail(error: Error): void } {
+  let finish!: (result: { cancelled: boolean }) => void;
+  let reject!: (error: Error) => void;
+  const done = new Promise<{ cancelled: boolean }>((resolve, rej) => {
+    finish = resolve;
+    reject = rej;
+  });
+  done.catch(() => {}); // as in the library: a caller needn't await it
+  const clip = {
+    text,
+    cancelled: false,
+    done,
+    end: () => finish({ cancelled: false }),
+    fail: (error: Error) => reject(error),
+    async cancel() {
+      clip.cancelled = true;
+      finish({ cancelled: true });
+    },
+  };
+  return clip;
+}
+
+function setup(think: Think, others: () => Promise<number> = async () => 2, logThrows = false) {
+  const clips: FakeClip[] = [];
+  const logs: Entry[] = [];
+  const synth: string[] = [];
+  const hooks: {
+    voiceGate?: Promise<void>;
+    voiceFail?: Error;
+    playGate?: Promise<void>;
+    playFail?: Error;
+    doneFail?: Error;
+  } = {};
+  const voice: Voice = {
+    async synthesize(text) {
+      synth.push(text);
+      if (hooks.voiceFail) {
+        const error = hooks.voiceFail;
+        hooks.voiceFail = undefined;
+        throw error;
+      }
+      await hooks.voiceGate;
+      return Buffer.from(text);
+    },
+  };
+  const meeting: Meeting = {
+    async play(wav) {
+      await hooks.playGate;
+      if (hooks.playFail) {
+        const error = hooks.playFail;
+        hooks.playFail = undefined;
+        throw error;
+      }
+      const clip = fakeClip(wav.toString());
+      if (hooks.doneFail) {
+        clip.fail(hooks.doneFail);
+        hooks.doneFail = undefined;
+      }
+      clips.push(clip);
+      return clip;
+    },
+    otherPeople: others,
+    async leave() {
+      return true;
+    },
+  };
+  const conv = new Conversation({
+    agentName: 'TARS',
+    meeting,
+    voice,
+    think,
+    log: (type, data) => {
+      logs.push({ type, data: data as Record<string, unknown> });
+      if (logThrows) throw new Error('disk full');
+    },
+  });
+  return { conv, clips, logs, synth, hooks };
+}
+
+// Queues like the real library's speak(): each clip waits its turn on a promise chain and the handle comes back at once.
+function queuedMeeting() {
+  let queue: Promise<void> = Promise.resolve();
+  const started: string[] = [];
+  const clips: FakeClip[] = [];
+  const meeting: Meeting = {
+    async play(wav) {
+      const text = wav.toString();
+      let finish!: (result: { cancelled: boolean }) => void;
+      const done = new Promise<{ cancelled: boolean }>((resolve) => (finish = resolve));
+      done.catch(() => {});
+      const clip: FakeClip = {
+        text,
+        cancelled: false,
+        done,
+        end: () => finish({ cancelled: false }),
+        async cancel() {
+          clip.cancelled = true;
+          finish({ cancelled: true });
+        },
+      };
+      queue = queue.then(() => {
+        if (clip.cancelled) return;
+        started.push(text);
+        return done.then(() => undefined);
+      });
+      clips.push(clip);
+      return clip;
+    },
+    otherPeople: async () => 2,
+    async leave() {
+      return true;
+    },
+  };
+  return { meeting, started, clips };
+}
+
+timed('plays two sentences in order and synthesizes the second before the first ends', async () => {
+  const { conv, clips, synth } = setup(() => lines('First one. ', 'Second one.'));
+  const answer = conv.heard(say('TARS, hi'));
+  await settle();
+  assert.deepEqual(synth, ['First one.', 'Second one.']);
+  assert.deepEqual(
+    clips.map((c) => c.text),
+    ['First one.', 'Second one.'],
+  );
+  assert.equal(clips[0].cancelled, false);
+  clips[0].end();
+  clips[1].end();
+  await answer;
+});
+
+timed('keeps an unaddressed utterance in history and gives it no reply', async () => {
+  const seen: Line[][] = [];
+  const { conv, clips } = setup((history) => {
+    seen.push(history);
+    return lines('Yes.');
+  });
+  await conv.heard(say('just chatting'));
+  assert.equal(seen.length, 0);
+  assert.equal(clips.length, 0);
+  const answer = conv.heard(say('TARS, you there?'));
+  await settle();
+  assert.deepEqual(
+    seen[0].map((l) => l.text),
+    ['just chatting', 'TARS, you there?'],
+  );
+  clips[0].end();
+  await answer;
+});
+
+timed('a second request while thinking aborts the first, even if the model ignores abort', async () => {
+  const seen: Line[][] = [];
+  let firstSignal!: AbortSignal;
+  const { conv, synth, clips } = setup((history, signal) => {
+    seen.push(history);
+    if (seen.length === 1) {
+      firstSignal = signal;
+      return (async function* () {
+        await forever();
+      })();
+    }
+    return lines('Second answer.');
+  });
+  const first = conv.heard(say('TARS, one'));
+  await settle();
+  const second = conv.heard(say('TARS, two'));
+  await first;
+  await settle();
+  assert.equal(firstSignal.aborted, true);
+  assert.deepEqual(synth, ['Second answer.']);
+  assert.equal(seen[1].at(-1)?.text, 'TARS, two');
+  clips[0].end();
+  await second;
+});
+
+timed('cancels playback and aborts the model when someone talks over it for 500 ms', async (t) => {
+  let signal!: AbortSignal;
+  const { conv, clips, logs, synth } = setup((_history, s) => {
+    signal = s;
+    return answerUntilAborted(s);
+  });
+  const answer = conv.heard(say('TARS, go'));
+  await settle();
+  conv.speaking('Ben', true);
+  t.mock.timers.tick(499);
+  assert.equal(clips[0].cancelled, false);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(clips[0].cancelled, true);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(
+    logs.filter((l) => l.type === 'interrupted'),
+    [{ type: 'interrupted', data: { by: 'Ben' } }],
+  );
+  assert.deepEqual(synth, ['One.']);
+  await answer;
+});
+
+timed('does not interrupt for speech that began before playback', async (t) => {
+  const { conv, clips } = setup(() => lines('One.'));
+  conv.speaking('Ben', true);
+  const answer = conv.heard(say('TARS, go'));
+  await settle();
+  t.mock.timers.tick(2000);
+  assert.equal(clips[0].cancelled, false);
+  clips[0].end();
+  await answer;
+});
+
+timed('does not interrupt for speech that stops before 500 ms', async (t) => {
+  const { conv, clips } = setup(() => lines('One.'));
+  const answer = conv.heard(say('TARS, go'));
+  await settle();
+  conv.speaking('Ben', true);
+  t.mock.timers.tick(300);
+  conv.speaking('Ben', false);
+  t.mock.timers.tick(1000);
+  assert.equal(clips[0].cancelled, false);
+  clips[0].end();
+  await answer;
+});
+
+timed('one speaker going quiet does not clear another speaker’s timer', async (t) => {
+  const { conv, clips, logs } = setup((_history, s) => answerUntilAborted(s));
+  const answer = conv.heard(say('TARS, go'));
+  await settle();
+  conv.speaking('Ben', true); // fires at 500 ms
+  t.mock.timers.tick(100);
+  conv.speaking('Cy', true); // fires at 600 ms
+  t.mock.timers.tick(100);
+  conv.speaking('Ben', false);
+  t.mock.timers.tick(399);
+  assert.equal(clips[0].cancelled, false);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(clips[0].cancelled, true);
+  assert.deepEqual(
+    logs.filter((l) => l.type === 'interrupted'),
+    [{ type: 'interrupted', data: { by: 'Cy' } }],
+  );
+  await answer;
+});
+
+timed('quick noises during playback go into history only and do not stop the reply', async () => {
+  const seen: Line[][] = [];
+  const { conv, clips } = setup(
+    (history) => {
+      seen.push(history);
+      return lines('One.');
+    },
+    async () => 1,
+  );
+  const answer = conv.heard(say('hello'));
+  await settle();
+  await conv.heard(say('yeah'));
+  await conv.heard(say('mm hm'));
+  assert.equal(clips.length, 1);
+  assert.equal(clips[0].cancelled, false);
+  clips[0].end();
+  await answer;
+  const next = conv.heard(say('hello again'));
+  await settle();
+  assert.deepEqual(
+    seen[1].map((l) => l.text),
+    ['hello', 'yeah', 'mm hm', 'One.', 'hello again'],
+  );
+  clips[1].end();
+  await next;
+});
+
+timed('in a one-to-one call, a longer line during playback takes over from the reply', async () => {
+  const { conv, clips } = setup(() => lines('One.'), async () => 1);
+  const first = conv.heard(say('hello'));
+  await settle();
+  const second = conv.heard(say('tell me a joke now'));
+  await first;
+  await settle();
+  assert.equal(clips[0].cancelled, true);
+  clips[1].end();
+  await second;
+});
+
+timed('records only the sentences that finished playing as the agent’s lines', async () => {
+  const seen: Line[][] = [];
+  const { conv, clips } = setup((history) => {
+    seen.push(history);
+    if (seen.length === 1) return lines('One. ', 'Two.');
+    if (seen.length === 2) return lines('Three.');
+    return lines();
+  });
+  const first = conv.heard(say('TARS, a'));
+  await settle();
+  clips[0].end();
+  await settle();
+  const second = conv.heard(say('TARS, b'));
+  await first;
+  await settle();
+  assert.equal(clips[1].cancelled, true);
+  clips[2].end();
+  await second;
+  await conv.heard(say('TARS, c'));
+  assert.deepEqual(
+    seen[2].map((l) => `${l.speaker}: ${l.text}`),
+    ['Ana: TARS, a', 'TARS: One.', 'Ana: TARS, b', 'TARS: Three.', 'Ana: TARS, c'],
+  );
+});
+
+timed('says one apology when the model fails, then answers the next request', async () => {
+  const seen: Line[][] = [];
+  const { conv, synth, clips, logs } = setup((history) => {
+    seen.push(history);
+    return seen.length === 1 ? failing() : lines('Fine.');
+  });
+  const first = conv.heard(say('TARS, a'));
+  await settle();
+  assert.deepEqual(synth, [APOLOGY]);
+  assert.equal(logs.filter((l) => l.type === 'error' && l.data.where === 'think').length, 1);
+  clips[0].end();
+  await first;
+  const second = conv.heard(say('TARS, b'));
+  await settle();
+  clips[1].end();
+  await second;
+  assert.deepEqual(synth, [APOLOGY, 'Fine.']);
+  assert.equal(
+    seen[1].some((l) => l.text === APOLOGY),
+    false,
+  );
+});
+
+timed('apologises after the sentences already spoken when the model gives nothing for 10 s', async (t) => {
+  let signal!: AbortSignal;
+  const { conv, synth, clips } = setup((_history, s) => {
+    signal = s;
+    return (async function* () {
+      yield 'One. ';
+      await forever();
+    })();
+  });
+  const answer = conv.heard(say('TARS, a'));
+  await settle();
+  t.mock.timers.tick(9999);
+  await settle();
+  assert.equal(signal.aborted, false);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(synth, ['One.', APOLOGY]);
+  clips[0].end();
+  clips[1].end();
+  await answer;
+});
+
+timed('does not count playback time toward the 10 s limit', async (t) => {
+  const { conv, synth, clips } = setup(async function* () {
+    yield 'One. ';
+    await sleep(9000);
+    yield 'Two.';
+  });
+  const answer = conv.heard(say('TARS, a'));
+  await settle();
+  t.mock.timers.tick(9000);
+  await settle();
+  assert.deepEqual(synth, ['One.', 'Two.']);
+  clips[0].end();
+  clips[1].end();
+  await answer;
+});
+
+timed('a voice failure is logged, gets no apology, and the next request still works', async () => {
+  const { conv, synth, clips, logs, hooks } = setup(() => lines('Fine.'));
+  hooks.voiceFail = new Error('voice down');
+  await conv.heard(say('TARS, a'));
+  assert.deepEqual(synth, ['Fine.']);
+  assert.deepEqual(
+    logs.filter((l) => l.type === 'error').map((l) => l.data.where),
+    ['voice'],
+  );
+  const second = conv.heard(say('TARS, b'));
+  await settle();
+  assert.deepEqual(synth, ['Fine.', 'Fine.']);
+  clips[0].end();
+  await second;
+});
+
+timed('does not play a sentence that finishes synthesizing after an abort', async () => {
+  let release!: () => void;
+  const { conv, clips, synth, hooks } = setup((history) =>
+    history.at(-1)?.text === 'TARS, a' ? lines('Old.') : lines('New.'),
+  );
+  hooks.voiceGate = new Promise((resolve) => (release = resolve));
+  const first = conv.heard(say('TARS, a'));
+  await settle();
+  assert.deepEqual(synth, ['Old.']);
+  hooks.voiceGate = undefined;
+  const second = conv.heard(say('TARS, b'));
+  await settle();
+  release();
+  await first;
+  await settle();
+  assert.deepEqual(
+    clips.map((c) => c.text),
+    ['New.'],
+  );
+  clips[0].end();
+  await second;
+});
+
+timed('cancels a clip whose play() resolves after an abort', async () => {
+  let release!: () => void;
+  const { conv, clips, hooks } = setup(() => lines('Old.'));
+  hooks.playGate = new Promise((resolve) => (release = resolve));
+  const answer = conv.heard(say('TARS, a'));
+  await settle();
+  conv.stop();
+  await answer;
+  release();
+  await settle();
+  assert.equal(clips.length, 1);
+  assert.equal(clips[0].cancelled, true);
+});
+
+timed('stop cancels the current answer, clears its timers and makes later calls do nothing', async (t) => {
+  const seen: Line[][] = [];
+  const { conv, clips, logs, synth } = setup((history, signal) => {
+    seen.push(history);
+    return answerUntilAborted(signal);
+  });
+  const answer = conv.heard(say('TARS, a'));
+  await settle();
+  conv.speaking('Ben', true);
+  conv.stop();
+  await answer;
+  assert.equal(clips[0].cancelled, true);
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.deepEqual(synth, ['One.']);
+  await conv.heard(say('TARS, b'));
+  conv.speaking('Cy', true);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(
+    logs.filter((l) => l.type === 'interrupted'),
+    [],
+  );
+});
+
+timed('requires the name when the number of people cannot be read', async () => {
+  const { conv, clips, logs } = setup(
+    () => lines('Hi.'),
+    async () => {
+      throw new Error('no roster');
+    },
+  );
+  await conv.heard(say('hello there'));
+  assert.equal(clips.length, 0);
+  assert.equal(logs.filter((l) => l.type === 'error' && l.data.where === 'otherPeople').length, 1);
+  const answer = conv.heard(say('TARS, hi'));
+  await settle();
+  clips[0].end();
+  await answer;
+});
+
+timed('answers only the newest addressed utterance when people counts arrive out of order', async () => {
+  const counts: ReturnType<typeof deferred<number>>[] = [];
+  const seen: Line[][] = [];
+  const { conv, clips } = setup(
+    (history) => {
+      seen.push(history);
+      return lines('Reply.');
+    },
+    () => {
+      const count = deferred<number>();
+      counts.push(count);
+      return count.promise;
+    },
+  );
+  const older = conv.heard(say('TARS, first'));
+  const newer = conv.heard(say('TARS, second'));
+  counts[1].resolve(3);
+  await settle();
+  counts[0].resolve(3);
+  await older;
+  await settle();
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].at(-1)?.text, 'TARS, second');
+  clips[0].end();
+  await newer;
+});
+
+timed('logs how long after the caption changed the first sound was ready', async (t) => {
+  const { conv, clips, logs } = setup(async function* () {
+    await sleep(250);
+    yield 'Hi.';
+  });
+  const answer = conv.heard(say('TARS, hi'));
+  await settle();
+  t.mock.timers.tick(250);
+  await settle();
+  assert.deepEqual(
+    logs.find((l) => l.type === 'first-sound')?.data,
+    { afterCaptionMs: 250 },
+  );
+  clips[0].end();
+  await answer;
+});
+
+timed('logs first-sound once, even when the first clip ends before the next sentence', async (t) => {
+  const { conv, clips, logs } = setup(async function* () {
+    yield 'One. ';
+    await sleep(100);
+    yield 'Two.';
+  });
+  const answer = conv.heard(say('TARS, hi'));
+  await settle();
+  clips[0].end();
+  await settle();
+  t.mock.timers.tick(100);
+  await settle();
+  clips[1].end();
+  await answer;
+  assert.equal(logs.filter((l) => l.type === 'first-sound').length, 1);
+});
+
+timed('an abort cancels a queued clip before the library starts it, and the next answer plays', async () => {
+  const { meeting, started, clips } = queuedMeeting();
+  const seen: Line[][] = [];
+  const conv = new Conversation({
+    agentName: 'TARS',
+    meeting,
+    voice: { async synthesize(text) { return Buffer.from(text); } },
+    think: (history) => {
+      seen.push(history);
+      return seen.length === 1 ? lines('One. ', 'Two.') : lines('Three.');
+    },
+    log: () => {},
+  });
+  const first = conv.heard(say('TARS, a'));
+  await settle();
+  assert.deepEqual(started, ['One.']);
+  const second = conv.heard(say('TARS, b'));
+  await first;
+  await settle();
+  clips[2].end();
+  await second;
+  assert.deepEqual(started, ['One.', 'Three.']);
+});
+
+timed('a log that throws neither rejects heard(), stops an interruption, nor blocks the next answer', async (t) => {
+  let call = 0;
+  const { conv, clips } = setup(
+    (_history, signal) => {
+      call += 1;
+      if (call === 1) return lines('Hi.');
+      if (call === 2) return answerUntilAborted(signal);
+      return lines('Yes.');
+    },
+    undefined,
+    true,
+  );
+  const first = conv.heard(say('TARS, a'));
+  await settle();
+  clips[0].end();
+  await first;
+  const second = conv.heard(say('TARS, b'));
+  await settle();
+  conv.speaking('Ben', true);
+  t.mock.timers.tick(500);
+  await settle();
+  assert.equal(clips[1].cancelled, true);
+  await second;
+  const third = conv.heard(say('TARS, c'));
+  await settle();
+  clips[2].end();
+  await third;
+  assert.equal(clips.length, 3);
+});
+
+timed('a play() that rejects is logged, is not in history, and the next request still works', async () => {
+  const seen: Line[][] = [];
+  const { conv, clips, logs, hooks } = setup((history) => {
+    seen.push(history);
+    return seen.length === 1 ? lines('Bad.') : lines('Good.');
+  });
+  hooks.playFail = new Error('call ended');
+  await conv.heard(say('TARS, a'));
+  assert.deepEqual(
+    logs.filter((l) => l.type === 'error').map((l) => l.data.where),
+    ['play'],
+  );
+  const second = conv.heard(say('TARS, b'));
+  await settle();
+  assert.deepEqual(
+    seen[1].map((l) => l.text),
+    ['TARS, a', 'TARS, b'],
+  );
+  clips[0].end();
+  await second;
+});
+
+timed('a clip whose done() rejects is logged, is not in history, and the next request still works', async () => {
+  const seen: Line[][] = [];
+  const { conv, clips, logs, hooks } = setup((history) => {
+    seen.push(history);
+    return seen.length === 1 ? lines('Bad.') : lines('Good.');
+  });
+  hooks.doneFail = new Error('playback broke');
+  await conv.heard(say('TARS, a'));
+  assert.deepEqual(
+    logs.filter((l) => l.type === 'error').map((l) => l.data.where),
+    ['done'],
+  );
+  const second = conv.heard(say('TARS, b'));
+  await settle();
+  assert.deepEqual(
+    seen[1].map((l) => l.text),
+    ['TARS, a', 'TARS, b'],
+  );
+  clips[1].end();
+  await second;
+});
