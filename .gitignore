@@ -1,6 +1,7 @@
 node_modules/
 keys.env
 .env*
+*oauth*.json
 settings.yaml
 .wingman/
 joining-test/
