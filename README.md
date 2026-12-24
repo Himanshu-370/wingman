@@ -7,7 +7,7 @@ This is an early version. It can listen and talk, but it can't look things up or
 ## What you need
 
 - A Mac. Other systems have not been tried.
-- [Node.js](https://nodejs.org) 22.18 or newer
+- [Node.js](https://nodejs.org) 22.18 or newer (tested on 26.13)
 - Google Chrome
 - A model: either [Ollama](https://ollama.com) for a local one, or an Anthropic or OpenAI API key
 
@@ -20,7 +20,7 @@ npm install
 cp settings.example.yaml settings.yaml
 ```
 
-`settings.yaml` picks the model. The default is a small local one, which you download once:
+`settings.yaml` picks the model. The default is a small local one. Start Ollama, then download the model once:
 
 ```bash
 ollama pull qwen3.5:4b
@@ -42,7 +42,7 @@ node src/cli.ts join tars https://meet.google.com/abc-defg-hij
 
 1. Use your own Meet link, including `https://`. The first run downloads the Kokoro voice (326 MB).
 2. A Chrome window opens. Leave it open.
-3. Admit the bot from the meeting.
+3. Admit the bot from the meeting. It asks to join as "TARS (AI)". If that Chrome window is signed in to Google, Meet may show the account's name instead, so tell people it is an AI.
 4. Talk to it. If you are the only other person, just speak. In a group, say its name: "TARS, what do you think?"
 5. Talk over it to stop it.
 6. To make it leave, type `q` and press Enter, or press Ctrl+C.

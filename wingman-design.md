@@ -165,7 +165,7 @@ Open Meetings uses its own transcription for calls without captions, such as pho
 ## 8. Safety
 
 - **Anyone in the call can talk to it, and captions are untrusted text.** A guest could say "TARS, delete the meeting". So only `allowed_speakers` can trigger actions, and anything that changes something or messages someone needs a yes first (agreed). A display name can be faked, so for risky actions the yes is typed in your terminal.
-- It joins visibly named as an AI. People in the call should be told it is listening.
+- It asks to join under a name that says it is an AI, such as "TARS (AI)". Meet can show another name instead (it showed "tars" on 2026-12-24), so the name alone is not enough. People in the call should be told it is listening.
 - Transcripts stay on your machine.
 - Keys, the browser profile and transcripts are git-ignored from the first commit.
 
@@ -232,8 +232,13 @@ Question: does the calls library join, hear and speak well enough on your Mac?
 - Worked: joining, hearing, answering without its name in a one-to-one call, and leaving with `q`, which Meet confirmed.
 - **Every reply was cut off.** 9 started and none finished; 8 stopped after 1.3 to 2.7 s. Meet listed the bot as "tars", not "TARS (AI)", so it took its own voice for an interruption. It now uses Meet's own "(You)" marker.
 - **Questions were split.** With a 600 ms pause, "What is your purpose?" arrived as two. Gaps between captions inside a question reached about 1.1 s, so the pause is now 1200 ms.
-- Delay with the 600 ms pause: median 1.7 s, slowest 3.6 s, possibly up to 1.2 s more. Expect about 0.6 s more with the new pause.
-- Not yet checked: a second call with both fixes, real interruptions, and a call with several people.
+- Delay with the 600 ms pause: median 1.7 s, slowest 3.6 s, possibly up to 1.2 s more.
+
+**Second call, with both fixes (2026-12-24)**
+- 6 questions, 6 replies, 13 sentences spoken in full. It never interrupted itself or answered itself, and no question was split.
+- It stopped when talked over (1 of 1), and Meet confirmed it left after `q`.
+- Delay with the 1200 ms pause: median 2.2 s, slowest 2.9 s, possibly up to 1.2 s more. The 3 second target is met as logged.
+- Not yet checked: a call with several people, leaving with Ctrl+C, and Node 22.18 (only 26.13 was run).
 
 ### Phases
 
