@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -148,6 +148,85 @@ test('a long provider error with a key is shortened to one line and the key is n
     assertOneLine(result, /^Front model anthropic\/claude-haiku-5-5 did not answer: /);
     assert.doesNotMatch(result.stderr, /test-key-not-real|sk-not-a-real-key/);
     assert.ok(result.stderr.trim().length < 400, result.stderr);
+    assert.equal(existsSync(join(dir, '.wingman')), false);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+const SERVER = fileURLToPath(new URL('./fixtures/tool-server.ts', import.meta.url));
+
+const LINK = 'https://meet.google.com/abc-defg-hij';
+
+// Every model answers OK, except one called "down". The start-up checks must fail before the voice loads:
+// going on would open Chrome, so the run ends there with code 9.
+const MODELS_OK = stubFetch(`const print = console.log;
+console.log = (text) => (String(text).startsWith('Loading the') ? process.exit(9) : print(text));
+globalThis.fetch = async (url, init) => {
+  const { model } = JSON.parse(init.body);
+  if (model === 'down') return new Response('{"error":{"message":"no such model"}}', { status: 404, headers: { 'content-type': 'application/json' } });
+  return new Response(JSON.stringify({ id: 'x', object: 'chat.completion', created: 0, model,
+    choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }), { headers: { 'content-type': 'application/json' } });
+};`);
+
+// A project whose agent uses the calendar tool, backed by the test program.
+function toolProject(o: { speakers?: string; back?: string; tools?: boolean; check?: string }): { dir: string; log: string } {
+  const dir = project({ agent: false });
+  const log = join(dir, 'log');
+  mkdirSync(join(dir, 'agents'));
+  writeFileSync(join(dir, 'agents', 'tars.md'), AGENT.replace('tools: []', 'tools: [calendar]'));
+  const tool = { command: process.execPath, args: [SERVER], env: { LOG: log }, check: o.check ?? 'sick', read: ['list', 'sick', 'get'], change: { set: 'get' } };
+  writeFileSync(
+    join(dir, 'settings.yaml'),
+    JSON.stringify({
+      allowed_speakers: JSON.parse(o.speakers ?? '["Ada"]'),
+      model: { front: 'ollama/x', ...(o.back ? { back: o.back } : {}) },
+      tools: o.tools === false ? {} : { calendar: tool },
+    }),
+  );
+  return { dir, log };
+}
+
+test('an agent with tools needs a real name in allowed_speakers', async () => {
+  for (const speakers of ['[]', '["Your Name"]', '[" "]']) {
+    const { dir } = toolProject({ speakers });
+    try {
+      assertOneLine(await runCli(['join', 'tars', LINK], { cwd: dir, node: MODELS_OK }), /allowed_speakers.*as Meet shows it/);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  }
+});
+
+test('an agent tool that settings lack is named', async () => {
+  const { dir } = toolProject({ tools: false });
+  try {
+    assertOneLine(await runCli(['join', 'tars', LINK], { cwd: dir, node: MODELS_OK }), /Agent tool "calendar" is not set up/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test('the back model needs its key, and has to answer', async () => {
+  for (const [back, pattern] of [['anthropic/claude-sonnet-5-6', /ANTHROPIC_API_KEY/], ['ollama/down', /Back model ollama\/down did not answer/]] as const) {
+    const { dir, log } = toolProject({ back });
+    try {
+      assertOneLine(await runCli(['join', 'tars', LINK], { cwd: dir, node: MODELS_OK }), pattern);
+      assert.equal(existsSync(log), false, 'no tool program was started');
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  }
+});
+
+test('a calendar that is signed out points to the README, and its program is stopped', async () => {
+  const { dir, log } = toolProject({});
+  try {
+    const result = await runCli(['join', 'tars', LINK], { cwd: dir, node: MODELS_OK });
+    assertOneLine(result, /Tool "calendar" started but is not working: Signed out\..*See "Calendar" in the README\.$/);
+    const { pid } = JSON.parse(readFileSync(log, 'utf8').split('\n')[0]);
+    assert.throws(() => process.kill(pid, 0), /ESRCH/);
     assert.equal(existsSync(join(dir, '.wingman')), false);
   } finally {
     rmSync(dir, { recursive: true });

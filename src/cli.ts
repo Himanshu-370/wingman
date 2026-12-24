@@ -5,11 +5,15 @@ import { createInterface, type Interface } from 'node:readline';
 import { parseArgs as parseFlags } from 'node:util';
 import { generateText } from 'ai';
 import { loadAgent } from './agent.ts';
+import { Approver } from './approve.ts';
+import { runTask } from './back.ts';
 import { reply } from './brain.ts';
 import { Conversation, type Meeting } from './conversation.ts';
+import { Jobs } from './jobs.ts';
 import { joinMeet } from './joiner.ts';
 import { resolveModel } from './models.ts';
 import { loadSettings, requireKey } from './settings.ts';
+import { openToolbox, type Toolbox } from './toolbox.ts';
 import { Turns } from './turns.ts';
 import { kokoroVoice, sayVoice, type Voice } from './voice.ts';
 
@@ -43,6 +47,8 @@ function parseArgs(argv: string[]): { agentId: string; link: string } {
 
 // Kokoro's native threads make process.exit() abort on macOS (exit 134), so the normal exit path lets Node finish on its own.
 let rl: Interface | undefined;
+// Out here so that every way out of the program can close the tool programs.
+let toolbox: Toolbox | undefined;
 
 const median = (values: number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
@@ -50,16 +56,8 @@ const median = (values: number[]) => {
   return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
 };
 
-async function main(): Promise<void> {
-  const { agentId, link } = parseArgs(process.argv.slice(2));
-  if (!MEET.test(link)) throw new Error('The link must be a Google Meet link, such as https://meet.google.com/abc-defg-hij');
-  const agent = loadAgent(agentId);
-  const settings = loadSettings();
-  const front = settings.model.front;
-  requireKey(front);
-  const resolved = resolveModel(front);
-
-  // A tiny call first: it warms the local model and fails here, not after Chrome has opened.
+// A tiny call first: it warms a local model and fails here, not after Chrome has opened.
+async function checkModel(label: string, id: string, resolved: ReturnType<typeof resolveModel>): Promise<void> {
   try {
     await generateText({
       model: resolved.model,
@@ -70,9 +68,34 @@ async function main(): Promise<void> {
       abortSignal: AbortSignal.timeout(60_000),
     });
   } catch (error) {
-    const name = front.slice(front.indexOf('/') + 1);
-    const hint = front.startsWith('ollama/') ? ` Check that Ollama is running and that ${name} is pulled (ollama pull ${name}).` : '';
-    throw new Error(`Front model ${front} did not answer: ${detail(error, 120).replace(/\.+$/, '')}.${hint}`);
+    const name = id.slice(id.indexOf('/') + 1);
+    const hint = id.startsWith('ollama/') ? ` Check that Ollama is running and that ${name} is pulled (ollama pull ${name}).` : '';
+    throw new Error(`${label} model ${id} did not answer: ${detail(error, 120).replace(/\.+$/, '')}.${hint}`);
+  }
+}
+
+async function main(): Promise<void> {
+  const { agentId, link } = parseArgs(process.argv.slice(2));
+  if (!MEET.test(link)) throw new Error('The link must be a Google Meet link, such as https://meet.google.com/abc-defg-hij');
+  const agent = loadAgent(agentId);
+  const settings = loadSettings();
+  const usesTools = agent.tools.length > 0;
+  if (usesTools && !settings.allowed_speakers.some((name) => name.trim() && name.trim() !== 'Your Name')) {
+    throw new Error('allowed_speakers in settings.yaml has no name yet. Put your name there, as Meet shows it.');
+  }
+  const front = settings.model.front;
+  const back = settings.model.back ?? front;
+  requireKey(front);
+  if (usesTools) requireKey(back);
+  const resolved = resolveModel(front);
+  const resolvedBack = resolveModel(back, 'back');
+  await checkModel('Front', front, resolved);
+  if (usesTools) {
+    if (back !== front) await checkModel('Back', back, resolvedBack);
+    toolbox = await openToolbox(agent.tools, settings).catch((error: unknown) => {
+      const hint = detail(error).startsWith('Tool "calendar" ') ? ' See "Calendar" in the README.' : '';
+      throw new Error(`${detail(error, 300).replace(/\.+$/, '')}.${hint}`);
+    });
   }
 
   console.log(`Loading the ${agent.voice} voice. The first run downloads 326 MB.`);
@@ -95,6 +118,20 @@ async function main(): Promise<void> {
     }
   };
 
+  // While a yes is awaited, other lines wait too, so the question stays on screen.
+  const held: string[] = [];
+  const approver = new Approver({
+    print: (text) => {
+      console.log(text);
+      if (!approver.pending) for (const line of held.splice(0)) console.log(line);
+    },
+    interactive: !!process.stdin.isTTY,
+  });
+  const show = (line: string) => {
+    if (approver.pending) held.push(line);
+    else console.log(line);
+  };
+
   const delays: number[] = [];
   let heard = 0;
   const onLog = (type: string, data: object) => {
@@ -102,26 +139,27 @@ async function main(): Promise<void> {
     if (type === 'error') {
       const message = clean(String(entry.message ?? ''), 200);
       log(type, { ...entry, message });
-      console.log(`  problem: ${message}`);
+      show(`  problem: ${message}`);
       return;
     }
     log(type, data);
     if (type === 'first-sound') {
       delays.push(entry.afterCaptionMs as number);
-      console.log(`  reply started ${entry.afterCaptionMs} ms after the last caption`);
+      show(`  reply started ${entry.afterCaptionMs} ms after the last caption`);
     }
-    if (type === 'said') console.log(`${agent.name}: ${clean(String(entry.text))}`);
+    if (type === 'said') show(`${agent.name}: ${clean(String(entry.text))}`);
   };
 
   let meeting: Meeting | undefined;
   let conversation: Conversation | undefined;
+  let jobs: Jobs | undefined;
   let stopping = false;
   let crashed = false;
   const controller = new AbortController();
 
   const turns = new Turns((u) => {
     heard++;
-    console.log(`${clean(u.speaker) || '(no name)'}: ${clean(u.text)}`);
+    show(`${clean(u.speaker) || '(no name)'}: ${clean(u.text)}`);
     // Not awaited: the next caption must not wait for a reply to be spoken.
     conversation?.heard(u).catch((error) => onLog('error', { where: 'heard', message: detail(error) }));
   });
@@ -136,8 +174,10 @@ async function main(): Promise<void> {
 
   async function finish(m: Meeting, code: number): Promise<void> {
     turns.stop();
+    jobs?.stop();
     conversation?.stop();
     const confirmed = await m.leave();
+    await toolbox?.close();
     log('leave', { confirmed });
     console.log(confirmed ? 'Meet confirmed that Wingman left.' : 'Could not confirm that Wingman left. Check the call.');
     console.log(`\nHeard ${heard} utterances, replied ${delays.length} times.`);
@@ -182,6 +222,7 @@ async function main(): Promise<void> {
   rl = createInterface({ input: process.stdin, output: process.stdout });
   rl.on('line', (line) => {
     if (line.trim() === 'q') stop();
+    else approver.line(line);
   });
   rl.on('SIGINT', stop);
   rl.on('error', () => {});
@@ -193,6 +234,7 @@ async function main(): Promise<void> {
   process.on('SIGHUP', stop);
   process.on('uncaughtException', crash);
   process.on('unhandledRejection', crash);
+  process.on('exit', () => void toolbox?.close()); // also after the forced exit above
 
   console.log('Tell people in the call that Wingman is listening: it hears everything said.');
   let m: Meeting;
@@ -205,7 +247,10 @@ async function main(): Promise<void> {
         console.log(`Call state: ${state}`);
         log('state', { state });
       },
-      onCaption: (c) => turns.update(c),
+      onCaption: (c) => {
+        conversation?.captioned();
+        turns.update(c);
+      },
       onSpeaking: (name, on) => conversation?.speaking(name, on),
       onEnd: () => {
         console.log('The call ended.');
@@ -214,6 +259,7 @@ async function main(): Promise<void> {
     });
   } catch (error) {
     if (controller.signal.aborted) {
+      await toolbox?.close();
       console.log('Join cancelled.');
       process.exitCode = crashed ? 1 : 0;
       rl?.close();
@@ -226,9 +272,31 @@ async function main(): Promise<void> {
     agentName: agent.name,
     meeting: m,
     voice,
-    think: (history, signal) => reply({ agent, resolved, history, signal }),
+    think: (history, signal) =>
+      reply({
+        agent,
+        resolved,
+        history,
+        signal,
+        handOver: jobs && (() => jobs!.request(history)),
+        working: jobs?.working,
+        unspoken: jobs?.unspokenFor(history[history.length - 1].speaker),
+      }),
     log: onLog,
   });
+  if (toolbox) {
+    const talk = conversation;
+    jobs = new Jobs({
+      allowed: settings.allowed_speakers,
+      toolbox,
+      approver,
+      run: (tools, history, request, signal) =>
+        runTask({ agent, resolved: resolvedBack, tools, history, request, now: new Date(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, signal }),
+      announce: (text, signal) => talk.announce(text, signal),
+      print: (text) => show(`  ${clean(text)}`),
+      log: onLog,
+    });
+  }
   if (stopping) {
     void finish(m, crashed ? 1 : 0);
     return;
@@ -237,7 +305,8 @@ async function main(): Promise<void> {
   log('joined', { agent: agent.name, link });
 }
 
-main().catch((error) => {
+main().catch(async (error) => {
+  await toolbox?.close();
   console.error(detail(error, 400));
   process.exitCode = 1;
   rl?.close();
