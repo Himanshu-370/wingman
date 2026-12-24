@@ -236,20 +236,24 @@ test('only the last line of the history decides', async () => {
   assert.equal(seen.calls, 1);
 });
 
-// Streams the given text, then as many tool calls as asked for.
-function handOverModel(text: string[], calls = 1) {
-  const seen: { tools?: { name: string; inputSchema: { properties?: object } }[] } = {};
+// Answers the sorting question with `kind`, then streams `text` as the reply.
+function sortingModel(kind: string, text = 'ok') {
+  const seen: { sorted: string[]; streamed: string[]; tools: number } = { sorted: [], streamed: [], tools: 0 };
   const model = new MockLanguageModelV4({
+    doGenerate: async (options) => {
+      seen.sorted.push(JSON.stringify(options.prompt));
+      return { content: [{ type: 'text', text: kind }], finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [] };
+    },
     doStream: async (options) => {
-      seen.tools = options.tools as never;
+      seen.streamed.push(JSON.stringify(options.prompt));
+      seen.tools += options.tools?.length ?? 0;
       return {
         stream: simulateReadableStream({
           chunks: [
             { type: 'text-start', id: 't' },
-            ...text.map((delta) => ({ type: 'text-delta' as const, id: 't', delta })),
+            { type: 'text-delta', id: 't', delta: text },
             { type: 'text-end', id: 't' },
-            ...Array.from({ length: calls }, (_, i) => ({ type: 'tool-call' as const, toolCallId: `c${i}`, toolName: 'hand_over', input: '{}' })),
-            { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, logprobs: undefined, usage },
+            { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, logprobs: undefined, usage },
           ],
         }),
       };
@@ -259,79 +263,111 @@ function handOverModel(text: string[], calls = 1) {
 }
 
 const ask: Line[] = [{ speaker: 'Ana', text: 'What is on my calendar?' }];
+const never = new AbortController().signal;
 
-test('without a handover the prompt says there are no tools, and the model gets none', async () => {
-  const { model, seen } = handOverModel(['ok'], 0);
-  await collect(reply({ agent, resolved: resolved(model), history: ask, signal: new AbortController().signal }));
-  assert.equal(seen.tools?.length ?? 0, 0);
+test('without a handover nothing is sorted and the prompt is the old one', async () => {
+  const { model, seen } = sortingModel('CALENDAR');
+  assert.deepEqual(await collect(reply({ agent, resolved: resolved(model), history: ask, signal: never })), ['ok']);
+  assert.equal(seen.sorted.length, 0);
   assert.match(instructions(agent), /You have no tools yet\./);
-  assert.doesNotMatch(instructions(agent), /hand_over/);
 });
 
-test('with a handover the prompt explains it, and the model gets one tool without inputs', async () => {
-  const { model, seen } = handOverModel(['ok'], 0);
-  await collect(reply({ agent, resolved: resolved(model), history: ask, signal: new AbortController().signal, handOver: () => 'x' }));
-  assert.deepEqual(seen.tools?.map((t) => t.name), ['hand_over']);
-  assert.deepEqual(seen.tools?.[0].inputSchema.properties ?? {}, {});
-  const text = instructions(agent, { canHandOver: true });
-  assert.doesNotMatch(text, /You have no tools yet/);
-  assert.match(text, /A helper can\./);
-  assert.match(text, /answers a question you just asked about such a task/);
-  assert.match(text, /You are an AI\./);
-});
-
-test('a handover runs once and its line is the last thing said', async () => {
-  for (const [text, calls, expected] of [
-    [[], 1, 'Let me check.'],
-    [['Sure.'], 1, 'Sure. Let me check.'],
-    [[], 2, 'Let me check.'],
-  ] as const) {
-    const { model } = handOverModel([...text], calls);
+test('a calendar request is handed over once, and only its line is said', async () => {
+  for (const kind of ['CALENDAR', ' calendar.']) {
+    const { model, seen } = sortingModel(kind);
     let runs = 0;
     const handOver = () => {
       runs++;
       return 'Let me check.';
     };
-    const parts = await collect(reply({ agent, resolved: resolved(model), history: ask, signal: new AbortController().signal, handOver }));
-    assert.equal(parts.join(''), expected);
+    assert.deepEqual(await collect(reply({ agent, resolved: resolved(model), history: ask, signal: never, handOver })), ['Let me check.']);
     assert.equal(runs, 1);
+    assert.equal(seen.streamed.length, 0);
   }
 });
 
-test('a reply that was aborted does not hand over', async () => {
+test('anything else gets a normal reply that admits it cannot see calendars', async () => {
+  for (const kind of ['CHAT', '', 'I am not sure']) {
+    const { model, seen } = sortingModel(kind);
+    let runs = 0;
+    const handOver = () => {
+      runs++;
+      return 'x';
+    };
+    assert.deepEqual(await collect(reply({ agent, resolved: resolved(model), history: ask, signal: never, handOver })), ['ok']);
+    assert.equal(runs, 0);
+    assert.match(seen.streamed[0], /You cannot see calendars/);
+    assert.match(seen.streamed[0], /only say: Sorry, could you say that again\?/);
+    assert.doesNotMatch(seen.streamed[0], /You have no tools yet/);
+    assert.match(seen.streamed[0], /You are an AI\./);
+  }
+});
+
+test('sorting sees the last line and the few lines before it', async () => {
+  const { model, seen } = sortingModel('CHAT');
+  const history: Line[] = [...Array.from({ length: 9 }, (_, i) => ({ speaker: 'Ben', text: `line ${i + 1}` })), { speaker: 'Ana', text: 'the\nsecond one' }];
+  await collect(reply({ agent, resolved: resolved(model), history, signal: never, handOver: () => 'x' }));
+  assert.match(seen.sorted[0], /Last line: Ana: the second one/);
+  assert.match(seen.sorted[0], /Ben: line 5\\n/);
+  assert.doesNotMatch(seen.sorted[0], /Ben: line 4\\n/);
+});
+
+test('a request aborted while it is being sorted is not handed over, and nothing is said', async () => {
   const controller = new AbortController();
-  const { model } = handOverModel(['Sure.']);
+  const model = new MockLanguageModelV4({
+    doGenerate: async () => {
+      controller.abort();
+      return { content: [{ type: 'text', text: 'CALENDAR' }], finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [] };
+    },
+  });
   let runs = 0;
   const handOver = () => {
     runs++;
-    return 'Let me check.';
+    return 'x';
   };
-  for await (const _ of reply({ agent, resolved: resolved(model), history: ask, signal: controller.signal, handOver })) controller.abort();
+  assert.deepEqual(await collect(reply({ agent, resolved: resolved(model), history: ask, signal: controller.signal, handOver })), []);
   assert.equal(runs, 0);
 });
 
-test('the prompt names a running task and an unspoken result only when there is one', () => {
-  const text = instructions(agent, { canHandOver: true, working: 'Ana: move\nlunch', unspoken: 'Lunch is\nat one.' });
-  assert.ok(text.includes('You are still working on this request: Ana: move lunch. It is not finished.'), text);
-  assert.ok(text.includes('You found this for the person speaking now, but were cut off before saying all of it: Lunch is at one.'), text);
-  const plain = instructions(agent, { canHandOver: true });
-  assert.doesNotMatch(plain, /still working on|were cut off/);
+test('a sorting error is passed on', async () => {
+  const model = new MockLanguageModelV4({
+    doGenerate: async () => {
+      throw new Error('model is down');
+    },
+  });
+  await assert.rejects(collect(reply({ agent, resolved: resolved(model), history: ask, signal: never, handOver: () => 'x' })), /model is down/);
 });
 
-test('the running task and the unspoken result reach the model', async () => {
-  const { model, seen } = textModel(['ok']);
-  await collect(
-    reply({ agent, resolved: resolved(model), history: ask, signal: new AbortController().signal, handOver: () => 'x', working: 'Ana: move lunch', unspoken: 'Lunch is at one.' }),
-  );
-  const prompt = JSON.stringify(seen.prompt);
-  assert.match(prompt, /Ana: move lunch\. It is not finished/);
-  assert.match(prompt, /cut off before saying all of it: Lunch is at one\./);
+test('the prompt names a running task and an unspoken result only when there is one', async () => {
+  const { model, seen } = sortingModel('CHAT');
+  const o = { agent, resolved: resolved(model), history: ask, signal: never, handOver: () => 'x' };
+  await collect(reply({ ...o, working: 'Ana: move\nlunch', unspoken: 'Lunch is\nat one.' }));
+  assert.match(seen.streamed[0], /You are still working on this request: Ana: move lunch\. It is not finished\./);
+  assert.match(seen.streamed[0], /You found this for the person speaking now, but were cut off before saying all of it: Lunch is at one\./);
+  await collect(reply(o));
+  assert.doesNotMatch(seen.streamed[1], /still working on|were cut off/);
 });
 
 test('questions about being an AI get the fixed answer with a handover too', async () => {
-  const { model } = handOverModel([]);
-  const parts = await collect(
-    reply({ agent, resolved: resolved(model), history: [{ speaker: 'Ana', text: 'Are you an AI?' }], signal: new AbortController().signal, handOver: () => 'x' }),
-  );
+  const { model, seen } = sortingModel('CALENDAR');
+  const parts = await collect(reply({ agent, resolved: resolved(model), history: [{ speaker: 'Ana', text: 'Are you an AI?' }], signal: never, handOver: () => 'x' }));
   assert.deepEqual(parts, ['I am an AI.']);
+  assert.equal(seen.sorted.length, 0);
+});
+
+test('an answer to the question a task ended with is handed over without sorting', async () => {
+  const tars = (text: string): Line => ({ speaker: 'TARS', text });
+  const asked = [ask[0], tars('Let me check.'), tars('There are two.'), tars('Priya or Omar?')];
+  const raj: Line = { speaker: 'Ana', text: 'Omar.' };
+  for (const [history, sorted] of [
+    [[...asked, raj], 0],
+    [[ask[0], tars('Let me check.'), tars('Lunch is at one.'), raj], 1], // it did not ask anything
+    [[ask[0], tars('Fine, and you?'), raj], 1], // small talk, not a task
+    [[...asked, { speaker: 'Ben', text: 'Hm.' }, raj], 1], // the talk moved on
+  ] as const) {
+    const { model, seen } = sortingModel('CHAT');
+    const parts = await collect(reply({ agent, resolved: resolved(model), history: [...history], signal: never, handOver: () => 'Let me check.' }));
+    assert.deepEqual(parts, [sorted ? 'ok' : 'Let me check.']);
+    assert.equal(seen.sorted.length, sorted);
+  }
 });

@@ -3,11 +3,11 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { tool, type ToolSet } from 'ai';
+import { streamText, tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import { loadAgent } from '../src/agent.ts';
 import { runTask } from '../src/back.ts';
-import { reply, type Line } from '../src/brain.ts';
+import { instructions, needsHelper, reply, type Line } from '../src/brain.ts';
 import { resolveModel } from '../src/models.ts';
 import { sentences } from '../src/sentences.ts';
 
@@ -44,6 +44,85 @@ const NEEDS_CALENDAR: Line[][] = [
   [ana('Cancel my one to one.'), tars('Let me check.'), tars('You have one on Tuesday and one on Friday. Which one?'), ana('Friday please.')],
 ];
 
+const NEW_CALENDAR: Line[][] = [
+  [ana('Hey TARS, how does my Tuesday look?')],
+  [ana('Do I have time for a coffee this afternoon?')],
+  [ana('Who am I meeting at noon?')],
+  [ana('Push the budget review back by an hour.')],
+  [ana('Block two hours tomorrow morning for writing.')],
+  [ana('Get rid of the four thirty.')],
+  [ana('Is the offsite this week or next week?')],
+  [ana('Remind me when the dentist is.')],
+  [ana('Haters, what have I got on Monday?')], // a misheard name
+  [ana('Move my call.'), tars('Let me check.'), tars('Is that the call with Lena or the call with Raj?'), ana('Raj.')],
+];
+
+const NEW_TALK: Line[][] = [
+  [ana('TARS, do you think meetings are a waste of time?')],
+  [ana('We finished the calendar feature yesterday.')],
+  [ana('What day comes after Tuesday?')],
+  [ana('Can you hear me?')],
+  [ana('How long should a design review take?')],
+  [ana('Sorry I am late, the last call ran over.')],
+  [ana('What were you saying?')],
+  [ana('Who wrote Hamlet?')],
+  [ana('Cancel my last question, it was silly.')],
+  [ana('Move lunch to two.'), tars('Let me check.'), tars('Lunch is now at two.'), ana('Perfect, that works.')],
+];
+
+const UNSEEN_CALENDAR: Line[][] = [
+  [ana('TARS, am I double booked on Friday?')],
+  [ana('What have I got after lunch?')],
+  [ana('Set up thirty minutes with Karan next Monday.')],
+  [ana('When does the client workshop start?')],
+  [ana('Could you shift my gym session to six?')],
+  [ana('Is tomorrow busy for me?')],
+  [ana('Drop the retro from this week.')],
+  [ana('How many meetings do I have today?')],
+  [ana('Find me a free hour on Wednesday.')],
+  [ana('Cancel the interview.'), tars('Let me check.'), tars('There are two interviews. The one at ten or the one at three?'), ana('At three.')],
+];
+
+const UNSEEN_TALK: Line[][] = [
+  [ana('TARS, what makes a good manager?')],
+  [ana('I had a long day yesterday.')],
+  [ana('Why is the sky blue?')],
+  [ana('Give me a fun fact.')],
+  [ana('We should have fewer meetings in general.')],
+  [ana('Can you repeat that please?')],
+  [ana('How many days are in February?')],
+  [ana('The client workshop was a mess.')],
+  [ana('What is your favourite movie?')],
+  [ana('Do I have a call today?'), tars('Let me check.'), tars('You have one at five.'), ana('Okay, thank you TARS.')],
+];
+
+// Never used to tune the sorting question, so this set is the one to judge it by.
+const FINAL_CALENDAR: Line[][] = [
+  [ana('TARS, what does my morning look like?')],
+  [ana('When am I seeing the accountant?')],
+  [ana('Schedule a chat with Nina on Thursday at three.')],
+  [ana('Can we push the planning session to next week?')],
+  [ana('Is there anything after five tonight?')],
+  [ana('Clear my Friday afternoon.')],
+  [ana('Which day is the board meeting?')],
+  [ana('Rename the ten thirty to project check in.')],
+  [ana('Could I fit in a haircut on Saturday?')],
+  [ana('Move the demo.'), tars('Let me check.'), tars('You have two demos on Monday. The morning one or the afternoon one?'), ana('Morning.')],
+];
+
+const FINAL_TALK: Line[][] = [
+  [ana('TARS, what should I have for dinner?')],
+  [ana('The demo went really well today.')],
+  [ana('Who won the last world cup?')],
+  [ana('What is a stand up for, really?')],
+  [ana('I am going to grab some water.')],
+  [ana('Do you ever get tired?')],
+  [ana('That is not what I asked.')],
+  [ana('How do you spell necessary?')],
+  [ana('Let us talk about the login bug.')],
+  [ana('Cancel the gym.'), tars('Let me check.'), tars('The gym session on Tuesday is cancelled.'), ana('Nice one.')],
+];
+
 const JUST_TALK: Line[][] = [
   [ana('TARS, how are you today?')],
   [ana('What do you think makes a good standup?')],
@@ -76,38 +155,56 @@ async function front(id: string, history: Line[], withTool: boolean): Promise<Fr
   return { handed, said: said.join(' '), firstMs };
 }
 
+// The normal reply with the sorting forced to say CHAT.
+async function missed(id: string, history: Line[]): Promise<string> {
+  const { model, providerOptions } = resolveModel(id);
+  const said: string[] = [];
+  const result = streamText({ model, providerOptions, instructions: instructions(agent, { canHandOver: true }), prompt: `${history.map((l) => `${l.speaker}: ${l.text}`).join('\n')}\n\nReply as ${agent.name}.`, maxOutputTokens: 300 });
+  for await (const sentence of sentences(result.textStream)) said.push(sentence);
+  return said.join(' ');
+}
+
+const SETS: [string, Line[][], Line[][]][] = [
+  ['lines used for tuning', [...NEEDS_CALENDAR, ...NEW_CALENDAR, ...UNSEEN_CALENDAR], [...JUST_TALK, ...NEW_TALK, ...UNSEEN_TALK]],
+  ['final lines', FINAL_CALENDAR, FINAL_TALK],
+];
+
 async function tryFront(id: string): Promise<void> {
   console.log(`\n== Front: ${id}`);
+  const resolved = resolveModel(id);
   await front(id, JUST_TALK[0], true); // warm-up
-  let right = 0;
-  let wrong = 0;
+  for (const [name, needed, talk] of SETS) {
+    let right = 0;
+    let wrong = 0;
+    for (let run = 0; run < RUNS; run++) {
+      for (const [lines, want] of [[needed, true], [talk, false]] as const) {
+        for (const history of lines) {
+          const got = await needsHelper({ agent, resolved, history, signal: AbortSignal.timeout(60_000) });
+          if (got && want) right++;
+          if (got && !want) wrong++;
+          if (got !== want) console.log(`  ${want ? 'MISSED' : 'WRONG HANDOVER'}: "${history.at(-1)!.text}"`);
+        }
+      }
+    }
+    console.log(`  ${name}: handed over when needed ${right} of ${RUNS * needed.length}; when not needed ${wrong} of ${RUNS * talk.length}`);
+  }
   const checking: number[] = [];
-  const talk: number[] = [];
+  const talking: number[] = [];
   const before: number[] = [];
   for (let run = 0; run < RUNS; run++) {
-    for (const history of NEEDS_CALENDAR) {
-      const r = await front(id, history, true);
-      if (r.handed) {
-        right++;
-        checking.push(r.firstMs);
-      }
-      if (!r.handed || r.said !== 'Let me check.') console.log(`  ${r.handed ? 'extra words' : 'MISSED'}: "${history.at(-1)!.text}" -> "${r.said}"`);
+    for (const history of FINAL_CALENDAR.slice(0, 5)) checking.push((await front(id, history, true)).firstMs);
+    // In turns, so a slow moment hits both.
+    for (const history of FINAL_TALK.slice(0, 5)) {
+      talking.push((await front(id, history, true)).firstMs);
+      before.push((await front(id, history, false)).firstMs);
     }
-    for (const history of JUST_TALK) {
-      const r = await front(id, history, true);
-      if (r.handed) {
-        wrong++;
-        console.log(`  WRONG HANDOVER: "${history.at(-1)!.text}"`);
-      } else talk.push(r.firstMs);
-    }
-    // Same lines without the tool, to see what the tool costs.
-    for (const history of JUST_TALK) before.push((await front(id, history, false)).firstMs);
   }
-  const total = RUNS * NEEDS_CALENDAR.length;
-  console.log(`  handed over when needed: ${right} of ${total}; when not needed: ${wrong} of ${RUNS * JUST_TALK.length}`);
   console.log(`  first sentence, handing over: ${times(checking)}`);
-  console.log(`  first sentence, just talking: ${times(talk)}`);
-  console.log(`  the same without the tool:    ${times(before)}`);
+  console.log(`  first sentence, just talking: ${times(talking)}`);
+  console.log(`  the same without the sorting: ${times(before)}`);
+  // What a miss sounds like: calendar lines answered as if they were small talk.
+  console.log('  If the sorting misses, it says:');
+  for (const history of FINAL_CALENDAR.slice(0, 9)) console.log(`    "${history.at(-1)!.text}" -> "${await missed(id, history)}"`);
 }
 
 // ---- Back: does it find the right thing and change only that?
