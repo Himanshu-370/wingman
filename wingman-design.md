@@ -237,7 +237,7 @@ Question: does the calls library join, hear and speak well enough on your Mac?
 **Second call, with both fixes (2026-12-24)**
 - 6 questions, 6 replies, 13 sentences spoken in full. It never interrupted itself or answered itself, and no question was split.
 - It stopped when talked over (1 of 1), and Meet confirmed it left after `q`.
-- Delay with the 1200 ms pause: median 2.2 s, slowest 2.9 s, possibly up to 1.2 s more. The 3 second target is met as logged.
+- Delay with the 1200 ms pause: median 2.2 s, slowest 2.9 s, possibly up to 1.2 s more. So the logged times are within the 3 second target, but the real wait may be over it (up to 3.4 s median, 4.1 s slowest).
 - Not yet checked: a call with several people, leaving with Ctrl+C, and Node 22.18 (only 26.13 was run).
 
 ### Phases
