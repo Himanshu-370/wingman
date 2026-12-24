@@ -20,6 +20,7 @@ type Answer = {
   clips: Set<Clip>;
   finished: Promise<void>[];
   playing: boolean;
+  complete: boolean; // false once any sentence failed or was cut off
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -34,6 +35,10 @@ type Options = {
 const APOLOGY = 'Sorry, I had a problem answering that.';
 const REPLY_MS = 10_000;
 const TALK_MS = 500;
+// Captions trail the voice, and a question only counts as finished 1.2 s after its last caption. Less would talk over it.
+const QUIET_MS = 1500;
+const GIVE_UP_MS = 60_000;
+const POLL_MS = 100;
 
 const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
@@ -45,6 +50,8 @@ export class Conversation {
   private latest = 0; // the newest utterance that was addressed to us
   private talking = new Map<string, ReturnType<typeof setTimeout> | undefined>();
   private stopped = false;
+  private noiseAt = 0; // when someone last spoke or a caption last changed
+  private announcing: Promise<unknown> = Promise.resolve();
 
   constructor(o: Options) {
     // A log that throws (a full disk, say) must not reject heard() or kill the process from a timer.
@@ -78,22 +85,61 @@ export class Conversation {
     if (!shouldAnswer(u.text, this.o.agentName, people)) return;
     this.latest = id;
     if (this.current) this.abort(this.current);
+    await this.take(u.changedAt, (a) => this.run(a, this.reply(a, this.history.slice(0, end)), true));
+  }
+
+  // Says something nobody is waiting for, once the call is quiet. Resolves to true if all of it was spoken.
+  // The signal drops it while it still waits.
+  announce(text: string, signal?: AbortSignal): Promise<boolean> {
+    const next = this.announcing.then(async () => {
+      if (!(await this.quiet(signal))) return false;
+      const once = async function* () {
+        yield text;
+      };
+      const a = await this.take(Date.now(), (a) => this.run(a, once(), false));
+      return a.complete && !a.ctrl.signal.aborted;
+    });
+    this.announcing = next;
+    return next;
+  }
+
+  captioned(): void {
+    this.noiseAt = Date.now();
+  }
+
+  private async quiet(signal?: AbortSignal): Promise<boolean> {
+    const start = Date.now();
+    let since = start;
+    while (!this.stopped && !signal?.aborted && Date.now() - start < GIVE_UP_MS) {
+      if (this.current || this.talking.size) since = Date.now();
+      if (Date.now() - Math.max(since, this.noiseAt) >= QUIET_MS) return true;
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+    return false;
+  }
+
+  // Makes this the one thing being said, and waits until it ends or is aborted.
+  private async take(changedAt: number, work: (a: Answer) => Promise<void>): Promise<Answer> {
     const a: Answer = {
       ctrl: new AbortController(),
       model: new AbortController(),
-      changedAt: u.changedAt,
+      changedAt,
       clips: new Set(),
       finished: [],
       playing: false,
+      complete: true,
     };
     this.current = a;
     // A model that ignores abort must not hold up the next answer, so stop waiting as soon as this one is aborted.
     const gone = new Promise<void>((resolve) => a.ctrl.signal.addEventListener('abort', () => resolve(), { once: true }));
-    await Promise.race([this.run(a, this.history.slice(0, end)), gone]);
+    await Promise.race([work(a), gone]);
+    if (this.current === a) this.current = undefined;
+    return a;
   }
 
   speaking(name: string, on: boolean): void {
     if (this.stopped) return;
+    this.noiseAt = Date.now();
     if (!on) {
       clearTimeout(this.talking.get(name));
       this.talking.delete(name);
@@ -123,15 +169,18 @@ export class Conversation {
     this.talking.clear();
   }
 
-  private async run(a: Answer, history: Line[]): Promise<void> {
+  private async run(a: Answer, chunks: AsyncIterable<string>, isReply: boolean): Promise<void> {
     try {
-      for await (const text of sentences(this.reply(a, history))) {
-        if (!(await this.speak(a, text))) break;
+      for await (const text of sentences(chunks)) {
+        if (!(await this.speak(a, text, true, isReply))) {
+          a.complete = false;
+          break;
+        }
       }
     } catch (error) {
       if (!a.ctrl.signal.aborted) {
         this.fail('think', error);
-        await this.speak(a, APOLOGY, false);
+        await this.speak(a, APOLOGY, false, true);
       }
     }
     a.model.abort();
@@ -167,7 +216,7 @@ export class Conversation {
   }
 
   // Returns false when the answer should stop speaking, because it was aborted or the voice failed.
-  private async speak(a: Answer, text: string, fromModel = true): Promise<boolean> {
+  private async speak(a: Answer, text: string, remember: boolean, isReply: boolean): Promise<boolean> {
     if (a.ctrl.signal.aborted) return false;
     let wav: Buffer;
     try {
@@ -190,17 +239,23 @@ export class Conversation {
       void this.cancel(clip); // play() resolved after the abort, so the abort never saw this clip
       return false;
     }
-    if (first) this.o.log('first-sound', { afterCaptionMs: Date.now() - a.changedAt });
+    if (first && isReply) this.o.log('first-sound', { afterCaptionMs: Date.now() - a.changedAt });
     a.clips.add(clip);
     a.finished.push(
       clip.done
         .then(
           ({ cancelled }) => {
-            if (cancelled) return;
-            if (fromModel) this.history.push({ speaker: this.o.agentName, text });
+            if (cancelled) {
+              a.complete = false;
+              return;
+            }
+            if (remember) this.history.push({ speaker: this.o.agentName, text });
             this.o.log('said', { text });
           },
-          (error: unknown) => this.fail('done', error),
+          (error: unknown) => {
+            a.complete = false;
+            this.fail('done', error);
+          },
         )
         .finally(() => a.clips.delete(clip)),
     );

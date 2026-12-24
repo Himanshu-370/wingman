@@ -676,3 +676,161 @@ timed('a clip whose done() rejects is logged, is not in history, and the next re
   clips[1].end();
   await second;
 });
+
+// Moves the clock in small steps, so that code waiting in between gets to run.
+async function pass(t: TestContext, ms: number): Promise<void> {
+  for (let done = 0; done < ms; done += 100) {
+    t.mock.timers.tick(100);
+    await settle();
+  }
+}
+
+timed('an announcement waits for 1.5 s of quiet, then says every sentence and remembers them', async (t) => {
+  let seen: Line[] = [];
+  const { conv, clips, logs } = setup((history) => {
+    seen = history;
+    return lines('Ok.');
+  });
+  const said = conv.announce('Lunch is at one. The standup is at ten.');
+  await pass(t, 1400);
+  assert.equal(clips.length, 0);
+  await pass(t, 200);
+  assert.deepEqual(clips.map((c) => c.text), ['Lunch is at one.', 'The standup is at ten.']);
+  clips.forEach((c) => c.end());
+  assert.equal(await said, true);
+  assert.equal(logs.some((l) => l.type === 'first-sound'), false);
+  void conv.heard(say('TARS, thanks'));
+  await settle();
+  assert.deepEqual(seen.map((l) => `${l.speaker}: ${l.text}`), ['TARS: Lunch is at one.', 'TARS: The standup is at ten.', 'Ana: TARS, thanks']);
+});
+
+timed('an announcement waits while someone talks, and while captions still change', async (t) => {
+  const { conv, clips } = setup(() => lines('Ok.'));
+  conv.speaking('Ana', true);
+  void conv.announce('Done.');
+  await pass(t, 3000);
+  conv.speaking('Ana', false);
+  await pass(t, 1000);
+  conv.captioned();
+  await pass(t, 1300);
+  assert.equal(clips.length, 0);
+  await pass(t, 400);
+  assert.equal(clips.length, 1);
+});
+
+timed('an announcement waits for a reply that is being thought out or spoken', async (t) => {
+  const gate = deferred<void>();
+  const { conv, clips } = setup(async function* () {
+    await gate.promise;
+    yield 'My reply.';
+  });
+  const answer = conv.heard(say('TARS, hi'));
+  void conv.announce('Done.');
+  await pass(t, 3000);
+  assert.equal(clips.length, 0);
+  gate.resolve();
+  await pass(t, 3000);
+  assert.deepEqual(clips.map((c) => c.text), ['My reply.']);
+  clips[0].end();
+  await answer;
+  await pass(t, 1700);
+  assert.deepEqual(clips.map((c) => c.text), ['My reply.', 'Done.']);
+});
+
+timed('two announcements are said in order', async (t) => {
+  const { conv, clips } = setup(() => lines('Ok.'));
+  const first = conv.announce('One.');
+  const second = conv.announce('Two.');
+  await pass(t, 3000);
+  assert.deepEqual(clips.map((c) => c.text), ['One.']);
+  clips[0].end();
+  assert.equal(await first, true);
+  await pass(t, 1700);
+  clips[1].end();
+  assert.equal(await second, true);
+});
+
+timed('talking over an announcement stops it, and the unspoken part reaches nobody', async (t) => {
+  let seen: Line[] = [];
+  const { conv, clips } = setup((history) => {
+    seen = history;
+    return lines('Ok.');
+  });
+  const said = conv.announce('You have two things. Lunch with Ana is at one.');
+  await pass(t, 1700);
+  clips[0].end();
+  await settle();
+  conv.speaking('Ben', true);
+  await pass(t, 600);
+  assert.equal(clips[1].cancelled, true);
+  assert.equal(await said, false);
+  conv.speaking('Ben', false);
+  void conv.heard(say('TARS, what were you saying?', 'Ben'));
+  await settle();
+  assert.deepEqual(seen.map((l) => l.text), ['You have two things.', 'TARS, what were you saying?']);
+});
+
+timed('a new request replaces the announcement that is playing, and one still waiting is said later', async (t) => {
+  const { conv, clips } = setup(() => lines('My reply.'));
+  const first = conv.announce('One.');
+  const second = conv.announce('Two.');
+  await pass(t, 1700);
+  const answer = conv.heard(say('TARS, how are you today?'));
+  await settle();
+  assert.equal(await first, false);
+  assert.deepEqual(clips.map((c) => c.text), ['One.', 'My reply.']);
+  clips[1].end();
+  await answer;
+  await pass(t, 1700);
+  assert.equal(clips[2].text, 'Two.');
+  clips[2].end();
+  assert.equal(await second, true);
+});
+
+timed('an announcement gives up when nobody pauses for 60 s', async (t) => {
+  const { conv, clips } = setup(() => lines('Ok.'));
+  conv.speaking('Ana', true);
+  const said = conv.announce('Done.');
+  await pass(t, 60_200);
+  assert.equal(await said, false);
+  assert.equal(clips.length, 0);
+});
+
+timed('stop ends playing and waiting announcements', async (t) => {
+  const { conv, clips } = setup(() => lines('Ok.'));
+  const first = conv.announce('One.');
+  const second = conv.announce('Two.');
+  await pass(t, 1700);
+  conv.stop();
+  assert.equal(clips[0].cancelled, true);
+  await pass(t, 200);
+  assert.deepEqual([await first, await second], [false, false]);
+  assert.equal(await conv.announce('Three.'), false);
+});
+
+timed('an announcement whose voice fails is not counted as said', async (t) => {
+  const { conv, hooks } = setup(() => lines('Ok.'));
+  hooks.voiceFail = new Error('no voice');
+  const said = conv.announce('One.');
+  await pass(t, 1700);
+  assert.equal(await said, false);
+});
+
+timed('an announcement that is no longer needed is dropped while it waits, but not once it plays', async (t) => {
+  const { conv, clips } = setup(() => lines('Ok.'));
+  const controller = new AbortController();
+  const waiting = conv.announce('Old news.', controller.signal);
+  await pass(t, 500);
+  controller.abort();
+  await pass(t, 3000);
+  assert.equal(await waiting, false);
+  assert.equal(clips.length, 0);
+  const second = new AbortController();
+  const playing = conv.announce('Fresh.', second.signal);
+  await pass(t, 1700);
+  second.abort();
+  await pass(t, 200);
+  assert.equal(clips[0].cancelled, false);
+  clips[0].end();
+  assert.equal(await playing, true);
+});
