@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from 'playwright-core';
-import { join } from '@vibeconferencing/calls';
+import { join, type Call, type Participant } from '@vibeconferencing/calls';
 import { playwrightHost, type PlaywrightHost } from '@vibeconferencing/calls/hosts/playwright';
 import type { Meeting } from './conversation.ts';
 
@@ -55,6 +55,24 @@ async function bounded(work: () => Promise<boolean>): Promise<boolean> {
   }
 }
 
+// Passes on who starts and stops talking, except the bot. Meet may show the bot under another name, such as its Google account's.
+// shortcut: a person with exactly that name cannot interrupt by voice alone, only through their captions, until the library's events carry an id.
+export function watchSpeaking(call: Call, name: string, onSpeaking: (name: string, on: boolean) => void): void {
+  const own = new Set([name, 'You']);
+  const learn = (people: Participant[]) => {
+    for (const p of people) {
+      if (!p.isSelf || own.has(p.name)) continue;
+      own.add(p.name);
+      onSpeaking(p.name, false); // the bot's own voice may already have been reported under this name
+    }
+  };
+  call.on('participants', learn);
+  call.on('speaking', (s) => {
+    if (!own.has(s.name)) onSpeaking(s.name, s.speaking);
+  });
+  call.participants().then(learn).catch(() => {}); // the event above still brings the name later
+}
+
 export async function joinMeet(
   link: string,
   o: {
@@ -99,13 +117,11 @@ export async function joinMeet(
     over = true;
     o.onEnd();
   };
-  const isBot = (name: string) => name === o.name || name === 'You';
+  // Not filtered by the learned names: Meet labels the bot's captions "You", and its account name may match a real person's.
   call.on('caption', (c) => {
-    if (!isBot(c.speaker)) o.onCaption({ id: c.id, speaker: c.speaker, text: c.text });
+    if (c.speaker !== o.name && c.speaker !== 'You') o.onCaption({ id: c.id, speaker: c.speaker, text: c.text });
   });
-  call.on('speaking', ({ name, speaking }) => {
-    if (!isBot(name)) o.onSpeaking(name, speaking);
-  });
+  watchSpeaking(call, o.name, o.onSpeaking);
   call.on('state', (state) => {
     o.onState(state);
     if (state === 'left' || state === 'removed') {
