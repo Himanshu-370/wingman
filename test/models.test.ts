@@ -22,6 +22,16 @@ test('openai models have no extra options', () => {
   assert.deepEqual(providerOptions, {});
 });
 
+test('the back role leaves thinking alone, because some Claude models cannot turn it off', () => {
+  assert.deepEqual(resolveModel('anthropic/claude-sonnet-5-6', 'back').providerOptions, { anthropic: { effort: 'low' } });
+});
+
+test('ollama and openai options are the same for both roles', () => {
+  for (const id of ['ollama/qwen3.5:4b', 'openai/some-model']) {
+    assert.deepEqual(resolveModel(id, 'back').providerOptions, resolveModel(id).providerOptions, id);
+  }
+});
+
 test('unknown providers and bare names are rejected', () => {
   for (const id of ['nope/x', 'claude']) {
     assert.throws(() => resolveModel(id), /anthropic\/, openai\/ or ollama\//);
