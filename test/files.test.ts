@@ -258,3 +258,67 @@ test('broken YAML in an agent file does not quote the source', () => {
     rmSync(dir, { recursive: true });
   }
 });
+
+const CALENDAR = `    command: node
+    args: [build/index.js]
+    env:
+      GOOGLE_OAUTH_CREDENTIALS: /Users/you/keys.json
+    check: list-calendars
+    read: [list-calendars, list-events, get-event]
+    change:
+      create-event: null
+      update-event: get-event
+`;
+
+// Loads a settings.yaml with this text under tools: calendar:.
+function withTool(tool: string, fn: (load: () => ReturnType<typeof loadSettings>) => void, name = 'calendar'): void {
+  const dir = tempDir();
+  try {
+    writeFile(dir, 'settings.yaml', `allowed_speakers: [Pat]\nmodel:\n  front: ollama/x\ntools:\n  ${name}:\n${tool}`);
+    fn(() => loadSettings(dir));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
+test('a full tool block loads', () => {
+  withTool(CALENDAR, (load) => {
+    assert.deepEqual(load().tools, {
+      calendar: {
+        command: 'node',
+        args: ['build/index.js'],
+        env: { GOOGLE_OAUTH_CREDENTIALS: '/Users/you/keys.json' },
+        check: 'list-calendars',
+        read: ['list-calendars', 'list-events', 'get-event'],
+        change: { 'create-event': null, 'update-event': 'get-event' },
+      },
+    });
+  });
+});
+
+test('a tool needs only a command', () => {
+  withTool('    command: node\n', (load) => {
+    assert.deepEqual(load().tools, { calendar: { command: 'node', args: [], env: {}, read: [], change: {} } });
+  });
+});
+
+test('mistakes in a tool block throw one line naming the field', () => {
+  const cases: [string, RegExp][] = [
+    ['    args: [x]\n', /tools\.calendar\.command/],
+    [`${CALENDAR}    shell: true\n`, /"shell" is not allowed/],
+    [CALENDAR.replace('list-events,', 'update-event,'), /"update-event" is in both read and change/],
+    [CALENDAR.replace('update-event: get-event', 'update-event: look'), /"look" must be listed under read/],
+    [CALENDAR.replace('check: list-calendars', 'check: ping'), /"ping" must be listed under read/],
+  ];
+  for (const [text, pattern] of cases) {
+    withTool(text, (load) => {
+      const message = messageOf(load);
+      assert.match(message, pattern);
+      assert.doesNotMatch(message, /\n/);
+    });
+  }
+});
+
+test('a tool name with odd characters is refused without echoing them', () => {
+  withTool('    command: node\n', (load) => assert.doesNotMatch(messageOf(load), CONTROL), '"a\\e[31m"');
+});
