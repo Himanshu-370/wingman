@@ -227,6 +227,14 @@ Question: does the calls library join, hear and speak well enough on your Mac?
 - **Known issue, postponed:** captions often mishear "TARS" ("haters", "Tar", "Tarsus"). Later: compare other spoken names, or accept close spellings.
 - Not done: third join, leaving with Ctrl+C, scoring caption accuracy.
 
+### First live call of Phase 1 (2026-12-24)
+
+- Worked: joining, hearing, answering without its name in a one-to-one call, and leaving with `q`, which Meet confirmed.
+- **Every reply was cut off.** 9 started and none finished; 8 stopped after 1.3 to 2.7 s. Meet listed the bot as "tars", not "TARS (AI)", so it took its own voice for an interruption. It now uses Meet's own "(You)" marker.
+- **Questions were split.** With a 600 ms pause, "What is your purpose?" arrived as two. Gaps between captions inside a question reached about 1.1 s, so the pause is now 1200 ms.
+- Delay with the 600 ms pause: median 1.7 s, slowest 3.6 s, possibly up to 1.2 s more. Expect about 0.6 s more with the new pause.
+- Not yet checked: a second call with both fixes, real interruptions, and a call with several people.
+
 ### Phases
 
 | Phase | You can | Done when |
