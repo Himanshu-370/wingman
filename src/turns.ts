@@ -10,7 +10,7 @@ export class Turns {
   private pauseMs: number;
   private open = new Map<string | number, Turn>();
 
-  constructor(onDone: (u: Utterance) => void, pauseMs = 600) {
+  constructor(onDone: (u: Utterance) => void, pauseMs = 1200) {
     this.onDone = onDone;
     this.pauseMs = pauseMs;
   }

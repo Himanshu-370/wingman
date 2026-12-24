@@ -28,3 +28,14 @@ test('reports each utterance once, even inside one growing caption', (t) => {
   t.mock.timers.tick(1000);
   assert.deepEqual(done.slice(1), ['Me: Are you there?', 'Me: Next one']);
 });
+
+test('a gap of just over a second does not split a question', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const done: string[] = [];
+  const turns = new Turns((u) => done.push(u.text));
+  turns.update({ id: 1, speaker: 'Me', text: 'What is your' });
+  t.mock.timers.tick(1130); // the longest gap inside a question in the first live call
+  turns.update({ id: 1, speaker: 'Me', text: 'What is your purpose?' });
+  t.mock.timers.tick(1200);
+  assert.deepEqual(done, ['What is your purpose?']);
+});
