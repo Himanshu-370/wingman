@@ -46,7 +46,7 @@ function composio(t: TestContext, o: Fake = {}) {
       called.push({ name, args });
       // Marked as failed only in the text, the case that is easy to miss.
       const bad = o.failing?.includes(name);
-      return result({ content: [{ type: 'text', text: JSON.stringify(bad ? { successful: false, data: {}, error: 'Sign-in\nended' } : { successful: true, data: { summary: 'Lunch' } }) }] });
+      return result({ content: [{ type: 'text', text: JSON.stringify(bad ? { successful: false, data: {}, error: 'Sign-in\nended' } : { successful: true, data: { summary: 'Lunch', etag: 'x1', start: { dateTime: '2026-12-26T11:30:00Z' } }, log_id: 'l1' }) }] });
     }
     return json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } });
   });
@@ -121,6 +121,7 @@ const CONFIG: ToolConfig = {
   read: ['GOOGLECALENDAR_EVENTS_LIST', 'GOOGLECALENDAR_EVENTS_GET'],
   change: { GOOGLECALENDAR_CREATE_EVENT: null, GOOGLECALENDAR_DELETE_EVENT: 'GOOGLECALENDAR_EVENTS_GET', GOOGLEMEET_CREATE_MEET: null },
   set: { send_updates: 'none' },
+  show: ['summary', 'start'],
 };
 
 async function open(t: TestContext, fake: Fake = {}) {
@@ -165,6 +166,18 @@ test('a set value fills a gap, shows before the yes, and never overrules the req
   const inputs = [{ summary: 'Lunch', send_updates: 'none' }, { summary: 'Lunch', send_updates: 'all' }, {}];
   assert.deepEqual(asked.map((a) => a.input), inputs);
   assert.deepEqual(called.slice(1).map((c) => c.args), inputs);
+});
+
+test('before a yes, only the fields worth reading are shown, or all of them if none is there', async (t) => {
+  const { asked, run } = await open(t);
+  await run('GOOGLECALENDAR_DELETE_EVENT', { event_id: 'e1' });
+  assert.deepEqual(JSON.parse(asked[0].current!), { summary: 'Lunch', start: { dateTime: '2026-12-26T11:30:00Z' } });
+  CONFIG.show = ['title'];
+  t.after(() => (CONFIG.show = ['summary', 'start']));
+  t.mock.restoreAll();
+  const second = await open(t);
+  await second.run('GOOGLECALENDAR_DELETE_EVENT', { event_id: 'e1' });
+  assert.match(second.asked[0].current!, /etag/);
 });
 
 test('a failure that only the text admits counts as a failure', async (t) => {

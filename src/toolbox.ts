@@ -28,7 +28,7 @@ type Result = { content?: { type: string; text?: string }[]; isError?: boolean }
 const textOf = (result: unknown) => ((result as Result).content ?? []).map((part) => part.text ?? `(${part.type})`).join('\n');
 
 // Composio puts its own verdict in the text: {"successful": false, "error": "..."}.
-function verdict(result: unknown): { successful?: unknown; error?: unknown } {
+function verdict(result: unknown): { successful?: unknown; error?: unknown; data?: unknown } {
   try {
     return JSON.parse(textOf(result)) ?? {};
   } catch {
@@ -40,6 +40,14 @@ const whyFailed = (result: unknown) => {
   const { error } = verdict(result);
   return plain(typeof error === 'string' ? error : textOf(result));
 };
+
+// The item as it is now, cut down to the fields worth reading. Shown whole when none of them is there.
+function itemOf(result: unknown, show: string[]): string {
+  const whole = verdict(result);
+  const item = (whole.data ?? whole) as Record<string, unknown>;
+  const kept = Object.entries(item).filter(([key]) => show.includes(key));
+  return kept.length ? JSON.stringify(Object.fromEntries(kept)) : textOf(result);
+}
 
 async function transportFor(config: ToolConfig, timeout: number) {
   if (!config.composio) return new StdioMCPTransport({ command: config.command!, args: config.args, env: config.env, stderr: 'ignore' });
@@ -127,7 +135,7 @@ function guarded({ name, config, client, definitions, tools }: Opened, hooks: Ta
           const args = Object.fromEntries(Object.entries(full).filter(([key]) => key in known));
           const result = await client.callTool({ name: show, arguments: args, options: { signal } });
           if (failed(result)) throw new Error(`Could not read the item first, so nothing was changed: ${whyFailed(result)}`);
-          current = textOf(result);
+          current = itemOf(result, config.show);
         }
         if (!(await hooks.approve({ tool: `${name}_${tool}`, input: full, current }, signal))) throw decline();
         signal.throwIfAborted();

@@ -4,10 +4,10 @@ import { flat, traits, type Line } from './brain.ts';
 import type { resolveModel } from './models.ts';
 
 const fixed = `You do one task for a person in a live video call. Your final text is spoken aloud.
-Answer in one to three short sentences. No lists, markdown, links, IDs or emoji. Say times the way people speak.
+Open with a sentence of two to five words, then add one or two short ones. No lists, markdown, links, IDs or emoji. Say times the way people speak.
 Use the tools. Only state what a tool returned. If you could not find it, say so.
 If no tool fits the task, say in one sentence that you are not connected to that yet.
-Always give the time zone when a tool takes one, and give times with their offset.
+In a tool call, always fill in the time zone if there is a field for it, and write times with their offset. Never say a time zone or offset out loud.
 If you made a meeting link, say it is ready and shown in the terminal. Do not read it out.
 Before changing an event, look it up. If two events could match, ask which one instead of changing anything.
 Only change what the request asks for. Do not invite or email anyone unless the request says to.

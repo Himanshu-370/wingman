@@ -6,9 +6,13 @@ const MAX = 4000;
 const visible = (text: string) => text.replace(/[^\P{C}\n]|[\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 const indented = (text: string) => visible(text).split('\n').map((line) => `  ${line}`).join('\n');
 
+const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/;
+// Calendars often answer in UTC, which is easy to misread.
+const localTime = (_: string, value: unknown) => (typeof value === 'string' && TIME.test(value) ? `${new Date(value).toLocaleString('sv-SE').slice(0, 16)} (your time)` : value);
+
 function pretty(text: string): string {
   try {
-    return JSON.stringify(JSON.parse(text), null, 2);
+    return JSON.stringify(JSON.parse(text, localTime), null, 2);
   } catch {
     return text;
   }

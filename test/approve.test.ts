@@ -107,3 +107,16 @@ test('a change too long to show is declined, but a long item is only cut', async
   approver.line('yes');
   assert.equal(await answer, true);
 });
+
+test('the item now is shown in local time, and the change exactly as it will be sent', async (t) => {
+  const { approver, output } = setup(t);
+  const time = '2026-12-26T11:30:00Z';
+  const answer = approver.ask({ tool: 'x', input: { start: time }, current: JSON.stringify({ start: { dateTime: time }, day: '2026-12-26' }) }, 'Ana', never);
+  await settle();
+  const here = new Date(time).toLocaleString('sv-SE').slice(0, 16);
+  assert.ok(output().includes(`"dateTime": "${here} (your time)"`), output());
+  assert.match(output(), /"day": "2026-12-26"/);
+  assert.match(output(), /"start": "2026-12-26T11:30:00Z"/);
+  approver.line('no');
+  await answer;
+});

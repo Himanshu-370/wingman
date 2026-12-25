@@ -17,3 +17,4 @@ tools: {}
 #       GOOGLECALENDAR_DELETE_EVENT: GOOGLECALENDAR_EVENTS_GET
 #       GOOGLEMEET_CREATE_MEET: null
 #     set: { send_updates: none }              # no emails to guests, unless the request asks for them
+#     show: [summary, start, end, location, attendees, recurrence, description]   # what you see of an event before a yes

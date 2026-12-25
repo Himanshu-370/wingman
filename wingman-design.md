@@ -243,6 +243,26 @@ Question: does the calls library join, hear and speak well enough on your Mac?
 - Delay with the 1200 ms pause: median 2.2 s, slowest 2.9 s, possibly up to 1.2 s more. So the logged times are within the 3 second target, but the real wait may be over it (up to 3.4 s median, 4.1 s slowest).
 - Not yet checked: a call with several people, leaving with Ctrl+C, and Node 22.18 (only 26.13 was run).
 
+### First live call of Phase 2 (2026-12-25)
+
+One person and the bot, with a real Google Calendar through Composio and `claude-sonnet-5-6` as the back.
+
+| Check | Result |
+|---|---|
+| Lookup | 1 of 1 right |
+| Create an event, typed yes | Created at the right time, with a Meet link, on a personal Gmail account |
+| Move it, typed no | Left as it was |
+| Delete it, typed yes | Deleted, confirmed afterwards |
+| Something not connected (email) | It said so and made nothing up |
+| Talking over a result | It stopped, and printed the answer in the terminal |
+| Leaving with `q` | Meet confirmed it |
+| First sound | Median 2.1 s after the last caption, slowest 2.7 s; the real wait can be up to 1.2 s longer |
+| Lookup, from request to result | 5.6 s, and 2.0 s for the email question |
+
+Fixed after it: the agent read the time zone out loud, and the yes prompt showed the whole raw event with times in UTC. It now shows chosen fields in local time.
+
+Not tried yet: a move with a yes, talking while it works, asking for the rest of a cut-off answer, two events with the same name, no answer to the prompt, leaving with Ctrl+C, and a group call.
+
 ### Phases
 
 | Phase | You can | Done when |

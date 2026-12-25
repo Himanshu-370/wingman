@@ -16,6 +16,7 @@ export type ToolConfig = {
   read: string[];
   change: Record<string, string | null>;
   set: Record<string, string | number | boolean>;
+  show: string[]; // the fields of an item worth reading before a yes; all of them when empty
 };
 
 export type Settings = { allowed_speakers: string[]; model: { front: string; back?: string }; tools: Record<string, ToolConfig> };
@@ -30,6 +31,7 @@ const ToolSchema = z
     read: z.array(z.string()).default([]),
     change: z.record(z.string(), z.string().nullable()).default({}),
     set: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({}),
+    show: z.array(z.string()).default([]),
   })
   .superRefine((t, ctx) => {
     if (!t.command === !t.composio) ctx.addIssue('needs either command or composio');

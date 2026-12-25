@@ -292,6 +292,7 @@ test('a full tool block loads', () => {
         read: ['list-calendars', 'list-events', 'get-event'],
         change: { 'create-event': null, 'update-event': 'get-event' },
         set: {},
+        show: [],
       },
     });
   });
@@ -299,7 +300,7 @@ test('a full tool block loads', () => {
 
 test('a tool needs only a command', () => {
   withTool('    command: node\n', (load) => {
-    assert.deepEqual(load().tools, { calendar: { command: 'node', args: [], env: {}, read: [], change: {}, set: {} } });
+    assert.deepEqual(load().tools, { calendar: { command: 'node', args: [], env: {}, read: [], change: {}, set: {}, show: [] } });
   });
 });
 
@@ -329,7 +330,7 @@ test('a tool name with odd characters is refused without echoing them', () => {
 
 test('apps through Composio load, and need the Composio key', () => {
   withTool('    composio: [googlecalendar]\n    set: { send_updates: none }\n', (load) => {
-    assert.deepEqual(load().tools, { calendar: { composio: ['googlecalendar'], args: [], env: {}, read: [], change: {}, set: { send_updates: 'none' } } });
+    assert.deepEqual(load().tools, { calendar: { composio: ['googlecalendar'], args: [], env: {}, read: [], change: {}, set: { send_updates: 'none' }, show: [] } });
   });
   const saved = process.env.COMPOSIO_API_KEY;
   delete process.env.COMPOSIO_API_KEY;
