@@ -41,7 +41,7 @@ test('matches a name with a combining mark when it is said as a word', () => {
   assert.equal(shouldAnswer('रवी, आओ', 'रवी', 3), true);
 });
 
-const HEARD_AS = ['taurus', 'stars', 'haters'];
+const HEARD_AS = ['taurus', 'stars', 'haters', 'armtars', 'compatars'];
 const fix = (text: string) => fixName(text, 'TARS', HEARD_AS);
 
 test('a misheard name is put right when it is used to call the agent', () => {
@@ -66,6 +66,8 @@ test('the same words stay as they are inside a sentence', () => {
     'My sign is Taurus and hers is Leo.',
     'He plays guitars.',
     'Guitars are loud.',
+    'We need icons, avatars, and badges.',
+    'Guitars, what do they cost?',
     'We got five stars, all of us.',
     'Stars can explode.',
     'TARS, count the stars for me.',

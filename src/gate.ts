@@ -1,10 +1,12 @@
 const esc = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Captions often get the name wrong: "TARS" came out as "Taurus", "haters" and "Armtars" in real calls.
+// Only listed versions count. Taking any word that ends in the name also turned "avatars" and "guitars" into "TARS".
 // A wrong name only counts where someone would call the agent: on its own between punctuation, or before a request.
 // Without that, "the stars are out" would wake it.
 export function fixName(text: string, agentName: string, heardAs: string[]): string {
-  const wrong = [...heardAs.map(esc), `\\p{L}+${esc(agentName)}`].join('|');
+  const wrong = heardAs.map(esc).join('|');
+  if (!wrong) return text;
   const lead = '(?:(?:hey|hi|hello|ok|okay|um|uh|so|cool|also|and|but|well|yes|no|please|thanks|thank you)[\\s,]+)*';
   const request = '(?:can|could|would|will) you|please|what|when|where|who|how|tell';
   return text.replace(new RegExp(`((?:^|[.,!?;:])\\s*${lead})(?:${wrong})(?=\\s*(?:[.,!?;:]|$)|\\s+(?:${request})(?!\\p{L}))`, 'giu'), (_, before: string) => before + agentName);
