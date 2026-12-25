@@ -282,7 +282,7 @@ The front model still takes talk for a task now and then (3 of 228 talk lines in
 
 | Cause | Change | Measured |
 |---|---|---|
-| The library read Meet's captions once a second | Five times a second | 5 reads in 5 s became 25, in a real Chrome with a made-up page |
+| The library read Meet's captions once a second | Five times a second | 5 reads in 5 s became 25, in a real Chrome with a made-up page. It did not work in the next real call, see below |
 | Thinking started after the 1.2 s pause | It starts 0.4 s into the pause and is thrown away if the person goes on. A task itself still waits for the full pause | "Let me check.": 1.7 to 1.8 s became 1.2 s. Chat: 2.1 to 2.4 s became 1.6 to 1.7 s |
 | "Let me check." was turned into speech each time | Made once at the start | Included in the line above |
 | A finished task waited 1.5 s more, even in a silent call | It counts the silence that already passed | Up to 1.5 s sooner |
@@ -291,6 +291,19 @@ The front model still takes talk for a task now and then (3 of 228 talk lines in
 The reply times count from the last caption change to the first sound, with the real local model and voice but a made-up call, and captions that grow word by word with pauses in between. The 1.2 s pause stays: a shorter one cut questions in half, and half a request could now change something.
 
 **Names.** An agent file can list how captions get its name wrong (`heard_as`). Those count only where someone is calling the agent, so "the stars are out" does not wake it. `caption_language` in `settings.yaml` sets the language Meet writes the bot's captions in. Neither has been tried in a real call yet.
+
+### Second live call of Phase 2 (2026-12-25)
+
+One person, about two minutes, four questions, no calendar requests. First sound: median 1.8 s after the last caption, slowest 2.5 s. Leaving with `q` was confirmed. The captions had no obvious mistakes, and the name did not come up.
+
+| Problem | Cause | Fix |
+|---|---|---|
+| Captions still arrived in steps of one second | Meet wraps every timer's function in its own, so the caption timer was not recognised | It is now recognised by its caller. Checked in Chrome with a page that wraps timers like Meet, not yet in a real call |
+| The caption language was not changed | Meet renamed the menu to "Meeting language", and our library version looks for the old name | The menu gets the old name back while the library works. Library `0.1.0-alpha.4` knows the new name |
+| A seven-sentence answer | The local front model ignored the prompt | A reply now stops after three sentences |
+| It asked about an "API bug" nobody mentioned, and did not say it can use the calendar | The local front model makes things up, and the prompt never named its apps | It is told not to guess at people's work, and hears its apps when someone asks what it can do |
+
+While testing this, the local model also said "I'm not an AI" once. Such a sentence is now replaced in the code. In the same replayed questions `claude-haiku-5-5` made nothing up and answered better, but its first sentence took 1.1 to 1.2 s instead of 0.5 s, and everything said in the call would go to Anthropic.
 
 ### Phases
 
