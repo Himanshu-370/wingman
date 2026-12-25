@@ -115,7 +115,8 @@ test('a change is shown in the terminal and the log, and nobody has to confirm i
   assert.deepEqual(said, ['Lunch is at two.']);
   assert.match(output(), /Ana asked for: calendar_update-event \{"title":"Late lunch"\}/);
   assert.match(output(), /Changes made: 1\./);
-  assert.match(logs.join('\n'), /"type":"change","tool":"calendar_update-event","input":\{"title":"Late lunch"\}/);
+  assert.match(logs.join('\n'), /"type":"change","tool":"calendar_update-event"/);
+  assert.doesNotMatch(logs.join('\n'), /Late lunch/); // the log never holds what was sent
 });
 
 test('what is said at the end follows what really happened, not what the model wrote', async (t) => {

@@ -94,9 +94,9 @@ export class Jobs {
     const tools = this.o.toolbox.forTask({
       onSend: (change) => {
         job.sent++;
-        // The only record of what was sent, since nobody is asked first.
+        // Nobody is asked first, so this shows afterwards what was sent. The log never holds the contents.
         this.o.print(`${job.request.speaker} asked for: ${change.tool} ${JSON.stringify(change.input)}`);
-        this.o.log('change', change);
+        this.o.log('change', { tool: change.tool });
       },
       onDone: (result) => {
         job.done++;
