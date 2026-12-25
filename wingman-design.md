@@ -276,6 +276,8 @@ The user found the typed yes too much work, the replies slow, and the name often
 
 So the back stays Sonnet: Haiku was not faster here.
 
+The front model still takes talk for a task now and then (3 of 198 talk lines in the last trial). So all 76 different talk lines were also given straight to Sonnet as if they were tasks: none changed the calendar. No change failed in that run either, so the rule about failed changes did not get in the way.
+
 **Where the time went, and what changed**
 
 | Cause | Change | Measured |
@@ -286,7 +288,7 @@ So the back stays Sonnet: Haiku was not faster here.
 | A finished task waited 1.5 s more, even in a silent call | It counts the silence that already passed | Up to 1.5 s sooner |
 | Before a move or delete, the event was read again to show it | Not needed without the yes | About 1.1 s per change |
 
-The reply times count from the last caption change to the first sound, with the real local model and voice but a made-up call. The 1.2 s pause stays: a shorter one cut questions in half, and half a request could now change something.
+The reply times count from the last caption change to the first sound, with the real local model and voice but a made-up call, and captions that grow word by word with pauses in between. The 1.2 s pause stays: a shorter one cut questions in half, and half a request could now change something.
 
 **Names.** An agent file can list how captions get its name wrong (`heard_as`). Those count only where someone is calling the agent, so "the stars are out" does not wake it. `caption_language` in `settings.yaml` sets the language Meet writes the bot's captions in. Neither has been tried in a real call yet.
 

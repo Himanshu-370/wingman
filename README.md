@@ -71,7 +71,7 @@ With this, people on your list can ask the agent about your calendar, or ask it 
 3. In `settings.yaml`, put your name in `allowed_speakers` exactly as Meet shows it, choose a `back` model, and uncomment the calendar block. Use a hosted model such as `anthropic/claude-sonnet-5-6`: the small local one got most calendar tasks wrong in our tests.
 4. Join with `tars-calendar` instead of `tars`. The first time, it prints sign-in links for Google Calendar and Google Meet. Open them, sign in, then join again.
 
-When someone on the list asks for a change, the agent makes it and says what it did. The terminal shows exactly what was sent, so you can look it up or undo it by hand. The run log only notes which tool was used. Guests are not emailed unless the request asks for it. New Meet links are shown in the terminal.
+When someone on the list asks for a change, the agent makes it and says what it did. The terminal shows exactly what was sent. For a deleted event that is only its ID, so look in Google Calendar's trash to get it back. The run log only notes which tool was used. Guests are not emailed unless the request asks for it. New Meet links are shown in the terminal.
 
 Composio's free plan has a monthly limit on calls.
 
