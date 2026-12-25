@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import type { Call, Participant } from '@vibeconferencing/calls';
 import type { Page } from 'playwright-core';
-import { leaveCall, watchSpeaking } from '../src/joiner.ts';
+import { fasterCaptions, leaveCall, watchSpeaking } from '../src/joiner.ts';
 
 const person = (name: string, isSelf = false): Participant => ({ name, isSelf, speaking: false });
 
@@ -95,4 +96,22 @@ test('still tries to leave without a button or a page, but does not claim succes
 
 test('a leave that hangs is given up after 12 s', async (t) => {
   assert.equal((await leave(t, { button: true, hang: true })).confirmed, false);
+});
+
+test('only the timer that reads the captions is sped up', (t) => {
+  const started: [string, number][] = [];
+  const scope = globalThis as { window?: unknown };
+  scope.window = { setInterval: (fn: () => void, ms: number) => started.push([String(fn), ms]) };
+  t.after(() => delete scope.window);
+  fasterCaptions();
+  const page = scope.window as { setInterval(fn: () => void, ms: number): void };
+  const provider = { _checkCaptions() {} };
+  page.setInterval(() => provider._checkCaptions(), 1000);
+  page.setInterval(() => {}, 1000);
+  assert.deepEqual(started.map(([, ms]) => ms), [200, 1000]);
+});
+
+test('the installed library still reads the captions with the timer that is sped up', () => {
+  const file = import.meta.resolve('@vibeconferencing/calls').replace(/[^/]*$/, 'providers/google-meet-provider.js');
+  assert.match(readFileSync(new URL(file), 'utf8'), /setInterval\(\(\) => this\._checkCaptions\(\), 1000\)/);
 });

@@ -6,7 +6,7 @@ import { parseArgs as parseFlags } from 'node:util';
 import { generateText } from 'ai';
 import { loadAgent } from './agent.ts';
 import { runTask } from './back.ts';
-import { reply } from './brain.ts';
+import { CHECKING, reply } from './brain.ts';
 import { Conversation, type Meeting } from './conversation.ts';
 import { fixName } from './gate.ts';
 import { Jobs } from './jobs.ts';
@@ -14,8 +14,8 @@ import { joinMeet } from './joiner.ts';
 import { resolveModel } from './models.ts';
 import { loadSettings, requireKey } from './settings.ts';
 import { openToolbox, type Toolbox } from './toolbox.ts';
-import { Turns } from './turns.ts';
-import { kokoroVoice, sayVoice, type Voice } from './voice.ts';
+import { Turns, type Utterance } from './turns.ts';
+import { kokoroVoice, prepared, sayVoice, type Voice } from './voice.ts';
 
 const USAGE = 'Usage: wingman join <agent> <meet link>';
 const MEET = /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}(?:[/?#]|$)/;
@@ -107,6 +107,7 @@ async function main(): Promise<void> {
     console.warn(`Warning: the Kokoro voice did not load (${detail(error)}). Using the macOS say voice instead.`);
     voice = sayVoice();
   }
+  if (usesTools) voice = await prepared(voice, CHECKING).catch(() => voice);
 
   const runs = join('.wingman', 'runs');
   mkdirSync(runs, { recursive: true, mode: 0o700 }); // the run file is a transcript, so it stays private
@@ -144,14 +145,16 @@ async function main(): Promise<void> {
   let crashed = false;
   const controller = new AbortController();
 
-  const turns = new Turns((said) => {
-    const u = { ...said, text: fixName(said.text, agent.name, agent.heard_as ?? []) };
+  const named = (u: Utterance) => ({ ...u, text: fixName(u.text, agent.name, agent.heard_as ?? []) });
+  const onDone = (said: Utterance) => {
+    const u = named(said);
     if (u.text !== said.text) log('misheard', { text: said.text });
     heard++;
     console.log(`${clean(u.speaker) || '(no name)'}: ${clean(u.text)}`);
     // Not awaited: the next caption must not wait for a reply to be spoken.
     conversation?.heard(u).catch((error) => onLog('error', { where: 'heard', message: detail(error) }));
-  });
+  };
+  const turns = new Turns(onDone, undefined, (u) => void conversation?.expect(named(u)));
 
   // Starts when leaving starts. unref: it only fires if something else keeps Node alive, such as a leave that never returns.
   const deadline = () => {
@@ -172,7 +175,7 @@ async function main(): Promise<void> {
     console.log(`\nHeard ${heard} utterances, replied ${delays.length} times.`);
     if (delays.length) {
       const slowest = Math.max(...delays);
-      console.log(`Reply delay: median ${median(delays)} ms, slowest ${slowest} ms. Delays count from the last caption change; the real wait can be up to 1.2 s longer.`);
+      console.log(`Reply delay: median ${median(delays)} ms, slowest ${slowest} ms. Delays count from the last caption change. Captions trail the voice, so the real wait is a little longer.`);
       log('summary', { heard, replies: delays.length, medianMs: median(delays), slowestMs: slowest });
     } else {
       log('summary', { heard, replies: 0 });

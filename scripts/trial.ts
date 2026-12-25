@@ -252,7 +252,10 @@ async function front(id: string, history: Line[], withTool: boolean): Promise<Fr
     return 'Let me check.';
   };
   const chunks = reply({ agent, resolved: resolveModel(id), history, signal: AbortSignal.timeout(60_000), handOver: withTool ? handOver : undefined });
-  for await (const sentence of sentences(chunks)) {
+  const spoken = async function* () {
+    for await (const c of chunks) yield typeof c === 'function' ? c() : c;
+  };
+  for await (const sentence of sentences(spoken())) {
     firstMs ||= performance.now() - start;
     said.push(sentence);
   }

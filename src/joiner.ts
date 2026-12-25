@@ -8,6 +8,13 @@ const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 const LEAVE_SELECTOR = '[aria-label*="Leave call" i], [data-tooltip="Leave call"]';
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+// Runs in the page before the library. The library reads Meet's captions once a second, which adds up to a second to every reply.
+export function fasterCaptions(): void {
+  const start = window.setInterval.bind(window) as (fn: () => void, ms?: number, ...rest: unknown[]) => number;
+  const faster = (fn: () => void, ms?: number, ...rest: unknown[]) => start(fn, ms === 1000 && String(fn).includes('_checkCaptions') ? 200 : ms, ...rest);
+  window.setInterval = faster as typeof window.setInterval;
+}
+
 // The Meet tab, not a tab restored by Chrome. Undefined when there is none.
 function meetPage(context: BrowserContext): Page | undefined {
   return context.pages().find((p) => {
@@ -112,6 +119,7 @@ export async function joinMeet(
   let call: Awaited<ReturnType<typeof join>>;
   let page: Page | undefined;
   try {
+    await host.context.addInitScript(fasterCaptions);
     call = await join(link, { name: o.name, host, timeoutMs: 180_000, signal: o.signal, onState: o.onState });
     page = meetPage(host.context);
   } catch (error) {

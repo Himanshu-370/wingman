@@ -35,9 +35,9 @@ function textModel(chunks: string[]) {
 
 const resolved = (model: unknown) => ({ model: model as never, providerOptions: {} });
 
-async function collect(iterable: AsyncIterable<string>): Promise<string[]> {
+async function collect(iterable: AsyncIterable<string | (() => string)>): Promise<string[]> {
   const out: string[] = [];
-  for await (const part of iterable) out.push(part);
+  for await (const part of iterable) out.push(typeof part === 'function' ? part() : part);
   return out;
 }
 
@@ -116,7 +116,7 @@ test('an aborted reply stops quietly', async () => {
       }),
     }),
   });
-  const parts: string[] = [];
+  const parts: unknown[] = [];
   for await (const part of reply({ agent, resolved: resolved(model), history: [], signal: controller.signal })) {
     parts.push(part);
     controller.abort();
@@ -164,7 +164,7 @@ test('a model error after some text yields that text, then throws', async () => 
       }),
     }),
   });
-  const parts: string[] = [];
+  const parts: unknown[] = [];
   await assert.rejects(async () => {
     for await (const part of reply({ agent, resolved: resolved(model), history: [], signal: new AbortController().signal })) parts.push(part);
   }, /connection dropped/);

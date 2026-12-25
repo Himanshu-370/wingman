@@ -104,10 +104,10 @@ export async function* reply(o: {
   resolved: ReturnType<typeof resolveModel>;
   history: Line[];
   signal: AbortSignal;
-  handOver?: () => string; // starts the task and returns the line to say
+  handOver?: () => string; // starts the task and returns the line to say. Passed on uncalled, since the person may not have finished yet
   working?: string;
   unspoken?: string;
-}): AsyncIterable<string> {
+}): AsyncIterable<string | (() => string)> {
   // shortcut: a second question in the same sentence is not answered, send both to the model if that annoys people
   if (o.history.length && asksIfAi(flat(o.history[o.history.length - 1].text), flat(o.agent.name))) {
     yield 'I am an AI.';
@@ -122,7 +122,7 @@ export async function* reply(o: {
     }
     if (o.signal.aborted) return;
     if (needed) {
-      yield o.handOver();
+      yield o.handOver;
       return;
     }
   }

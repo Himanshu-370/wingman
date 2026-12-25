@@ -37,6 +37,12 @@ export async function kokoroVoice(name: string): Promise<Voice> {
   }
 }
 
+// Makes one fixed line ahead of time, so that it can be said without a wait.
+export async function prepared(voice: Voice, line: string): Promise<Voice> {
+  const wav = await voice.synthesize(line);
+  return { synthesize: async (text) => (text === line ? wav : voice.synthesize(text)) };
+}
+
 export function sayVoice(): Voice {
   return {
     async synthesize(text) {

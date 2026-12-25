@@ -7,7 +7,7 @@ import type { Voice } from '../src/voice.ts';
 
 const APOLOGY = 'Sorry, I had a problem answering that.';
 
-type Think = (history: Line[], signal: AbortSignal) => AsyncIterable<string>;
+type Think = (history: Line[], signal: AbortSignal) => AsyncIterable<string | (() => string)>;
 type Entry = { type: string; data: Record<string, unknown> };
 type FakeClip = {
   text: string;
@@ -833,4 +833,94 @@ timed('an announcement that is no longer needed is dropped while it waits, but n
   assert.equal(clips[0].cancelled, false);
   clips[0].end();
   assert.equal(await playing, true);
+});
+
+timed('an early hint starts the thinking, and the same words later use it', async (t) => {
+  const asked: string[] = [];
+  const { conv, clips } = setup(async function* (history) {
+    asked.push(history.map((l) => l.text).join('|'));
+    yield 'Hi.';
+  });
+  const u = say('TARS hello');
+  void conv.expect(u);
+  await settle();
+  assert.deepEqual(asked, ['TARS hello']);
+  assert.equal(clips.length, 0); // nothing is said before the person has finished
+  void conv.heard(u);
+  await settle();
+  assert.deepEqual(asked, ['TARS hello']);
+  assert.equal(clips[0].text, 'Hi.');
+});
+
+timed('an early hint that turns out different is dropped', async (t) => {
+  const asked: string[] = [];
+  const signals: AbortSignal[] = [];
+  const { conv, clips } = setup(async function* (history, signal) {
+    asked.push(history.at(-1)!.text);
+    signals.push(signal);
+    yield `Reply to ${history.at(-1)!.text}.`;
+  });
+  void conv.expect(say('TARS delete the'));
+  await settle();
+  void conv.expect(say('TARS delete the test'));
+  await settle();
+  assert.equal(signals[0].aborted, true);
+  void conv.heard(say('TARS delete the test now'));
+  await settle();
+  assert.equal(signals[1].aborted, true);
+  assert.deepEqual(asked, ['TARS delete the', 'TARS delete the test', 'TARS delete the test now']);
+  assert.deepEqual(clips.map((c) => c.text), ['Reply to TARS delete the test now.']);
+});
+
+timed('a task never starts on an early hint, only once the person has finished', async (t) => {
+  let started = 0;
+  const { conv, clips } = setup(async function* () {
+    yield () => {
+      started++;
+      return 'Let me check.';
+    };
+  });
+  const u = say('TARS delete the test');
+  void conv.expect(u);
+  await settle();
+  assert.equal(started, 0);
+  void conv.heard(u);
+  await settle();
+  assert.equal(started, 1);
+  assert.equal(clips[0].text, 'Let me check.');
+});
+
+timed('an early hint not meant for the agent, or after the end, starts nothing', async (t) => {
+  let asked = 0;
+  const { conv } = setup(async function* () {
+    asked++;
+    yield 'Hi.';
+  });
+  void conv.expect(say('hello Ben'));
+  await settle();
+  conv.stop();
+  void conv.expect(say('TARS hello'));
+  await settle();
+  assert.equal(asked, 0);
+});
+
+timed('an announcement does not wait again when the call has been quiet for a while', async (t) => {
+  const { conv, clips, logs } = setup(() => lines('x'));
+  conv.captioned();
+  t.mock.timers.tick(1500);
+  void conv.announce('Lunch is at one.');
+  await settle();
+  assert.deepEqual(clips.map((c) => c.text), ['Lunch is at one.']);
+  assert.deepEqual(logs.filter((l) => l.type === 'announce-sound').map((l) => l.data), [{ afterReadyMs: 0 }]);
+});
+
+timed('a task that cannot start gives the apology instead of silence', async () => {
+  const { conv, clips } = setup(async function* () {
+    yield () => {
+      throw new Error('no task');
+    };
+  });
+  void conv.heard(say('TARS delete the test'));
+  await settle();
+  assert.deepEqual(clips.map((c) => c.text), [APOLOGY]);
 });

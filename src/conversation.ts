@@ -24,11 +24,17 @@ type Answer = {
   timer?: ReturnType<typeof setTimeout>;
 };
 
+// Thinking that began at a short pause, before it was sure that the person had finished.
+type Draft = { key: string; ctrl: AbortController; it: AsyncIterator<Said>; first: Promise<IteratorResult<Said>> };
+
+// A function stands for something that must only start once the answer is really given, such as a task. It returns the line to say.
+type Said = string | (() => string);
+
 type Options = {
   agentName: string;
   meeting: Meeting;
   voice: Voice;
-  think: (history: Line[], signal: AbortSignal) => AsyncIterable<string>;
+  think: (history: Line[], signal: AbortSignal) => AsyncIterable<Said>;
   log: (type: string, data: object) => void;
 };
 
@@ -50,7 +56,9 @@ export class Conversation {
   private latest = 0; // the newest utterance that was addressed to us
   private talking = new Map<string, ReturnType<typeof setTimeout> | undefined>();
   private stopped = false;
-  private noiseAt = 0; // when someone last spoke or a caption last changed
+  private noiseAt = Date.now(); // when anyone last spoke, the agent included, or a caption last changed
+  private draft?: Draft;
+  private hints = 0;
   private announcing: Promise<unknown> = Promise.resolve();
 
   constructor(o: Options) {
@@ -72,6 +80,7 @@ export class Conversation {
     this.history.push({ speaker: u.speaker, text: u.text });
     this.o.log('heard', { speaker: u.speaker, text: u.text });
     const id = ++this.seq;
+    this.hints++; // a hint still being looked at is out of date now
     const end = this.history.length;
     let people = 2;
     try {
@@ -80,23 +89,43 @@ export class Conversation {
       this.fail('otherPeople', error);
     }
     if (this.stopped || id < this.latest) return;
-    // A quick noise such as "yeah" must not cut off a reply.
-    if (this.current?.playing && wordCount(u.text) <= 2 && !shouldAnswer(u.text, this.o.agentName, 2)) return;
-    if (!shouldAnswer(u.text, this.o.agentName, people)) return;
+    if (this.ignores(u.text, people)) return;
     this.latest = id;
     if (this.current) this.abort(this.current);
     await this.take(u.changedAt, (a) => this.run(a, this.reply(a, this.history.slice(0, end)), true));
   }
 
+  // Takes the words so far at a short pause, and starts thinking about them. heard() uses that if the words stay the same.
+  async expect(u: Utterance): Promise<void> {
+    const hint = ++this.hints;
+    this.draft?.ctrl.abort();
+    this.draft = undefined;
+    const people = await this.o.meeting.otherPeople().catch(() => 2);
+    if (this.stopped || hint !== this.hints || this.ignores(u.text, people)) return;
+    const history = [...this.history, { speaker: u.speaker, text: u.text }];
+    const ctrl = new AbortController();
+    const it = this.o.think(history, ctrl.signal)[Symbol.asyncIterator]();
+    const first = it.next();
+    first.catch(() => {}); // reported once the answer is needed
+    this.draft = { key: JSON.stringify(history), ctrl, it, first };
+  }
+
+  private ignores(text: string, people: number): boolean {
+    // A quick noise such as "yeah" must not cut off a reply.
+    if (this.current?.playing && wordCount(text) <= 2 && !shouldAnswer(text, this.o.agentName, 2)) return true;
+    return !shouldAnswer(text, this.o.agentName, people);
+  }
+
   // Says something nobody is waiting for, once the call is quiet. Resolves to true if all of it was spoken.
   // The signal drops it while it still waits.
   announce(text: string, signal?: AbortSignal): Promise<boolean> {
+    const ready = Date.now();
     const next = this.announcing.then(async () => {
       if (!(await this.quiet(signal))) return false;
       const once = async function* () {
         yield text;
       };
-      const a = await this.take(Date.now(), (a) => this.run(a, once(), false));
+      const a = await this.take(ready, (a) => this.run(a, once(), false));
       return a.complete && !a.ctrl.signal.aborted;
     });
     this.announcing = next;
@@ -109,10 +138,9 @@ export class Conversation {
 
   private async quiet(signal?: AbortSignal): Promise<boolean> {
     const start = Date.now();
-    let since = start;
     while (!this.stopped && !signal?.aborted && Date.now() - start < GIVE_UP_MS) {
-      if (this.current || this.talking.size) since = Date.now();
-      if (Date.now() - Math.max(since, this.noiseAt) >= QUIET_MS) return true;
+      if (this.current || this.talking.size) this.noiseAt = Date.now();
+      if (Date.now() - this.noiseAt >= QUIET_MS) return true;
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
     return false;
@@ -134,6 +162,7 @@ export class Conversation {
     const gone = new Promise<void>((resolve) => a.ctrl.signal.addEventListener('abort', () => resolve(), { once: true }));
     await Promise.race([work(a), gone]);
     if (this.current === a) this.current = undefined;
+    this.noiseAt = Date.now();
     return a;
   }
 
@@ -164,6 +193,7 @@ export class Conversation {
 
   stop(): void {
     this.stopped = true;
+    this.draft?.ctrl.abort();
     if (this.current) this.abort(this.current);
     for (const timer of this.talking.values()) clearTimeout(timer);
     this.talking.clear();
@@ -190,11 +220,24 @@ export class Conversation {
 
   // Each wait for the next text gets the full 10 s. Synthesis and playback happen between waits, so they do not count.
   private reply(a: Answer, history: Line[]): AsyncIterable<string> {
+    const draft = this.draft;
+    this.draft = undefined;
+    if (draft?.key === JSON.stringify(history)) {
+      a.model.signal.addEventListener('abort', () => draft.ctrl.abort(), { once: true });
+      let first: Draft['first'] | undefined = draft.first;
+      const next = () => {
+        const result = first ?? draft.it.next();
+        first = undefined;
+        return result;
+      };
+      return { [Symbol.asyncIterator]: () => ({ next: () => this.wait(a, next) }) };
+    }
+    draft?.ctrl.abort();
     const it = this.o.think(history, a.model.signal)[Symbol.asyncIterator]();
-    return { [Symbol.asyncIterator]: () => ({ next: () => this.wait(a, it) }) };
+    return { [Symbol.asyncIterator]: () => ({ next: () => this.wait(a, () => it.next()) }) };
   }
 
-  private wait(a: Answer, it: AsyncIterator<string>): Promise<IteratorResult<string>> {
+  private wait(a: Answer, next: () => Promise<IteratorResult<Said>>): Promise<IteratorResult<string>> {
     if (a.ctrl.signal.aborted) return Promise.resolve({ done: true, value: undefined });
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -202,16 +245,13 @@ export class Conversation {
         reject(new Error('no reply within 10 s'));
       }, REPLY_MS);
       a.timer = timer;
-      it.next().then(
-        (result) => {
-          clearTimeout(timer);
-          resolve(result);
-        },
-        (error: unknown) => {
-          clearTimeout(timer);
-          reject(error);
-        },
-      );
+      next()
+        .then(({ done, value }) => {
+          if (done || a.model.signal.aborted) resolve({ done: true, value: undefined });
+          else resolve({ done: false, value: typeof value === 'function' ? value() : value });
+        })
+        .catch(reject)
+        .finally(() => clearTimeout(timer));
     });
   }
 
@@ -239,7 +279,11 @@ export class Conversation {
       void this.cancel(clip); // play() resolved after the abort, so the abort never saw this clip
       return false;
     }
-    if (first && isReply) this.o.log('first-sound', { afterCaptionMs: Date.now() - a.changedAt });
+    if (first) {
+      const waited = Date.now() - a.changedAt;
+      if (isReply) this.o.log('first-sound', { afterCaptionMs: waited });
+      else this.o.log('announce-sound', { afterReadyMs: waited });
+    }
     a.clips.add(clip);
     a.finished.push(
       clip.done
