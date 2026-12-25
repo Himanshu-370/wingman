@@ -226,7 +226,7 @@ timed('a second request while thinking aborts the first, even if the model ignor
   await settle();
   assert.equal(firstSignal.aborted, true);
   assert.deepEqual(synth, ['Second answer.']);
-  assert.equal(seen[1].at(-1)?.text, 'TARS, two');
+  assert.equal(seen[1].at(-1)?.text, 'TARS, one TARS, two');
   clips[0].end();
   await second;
 });
@@ -958,4 +958,58 @@ timed('a sentence that denies being an AI is never said', async () => {
     await settle();
     assert.deepEqual(clips.map((c) => c.text), [want]);
   }
+});
+
+timed('words added before the answer starts belong to the same request', async () => {
+  const asked: string[] = [];
+  const started: string[] = [];
+  const sorted = deferred<void>();
+  const { conv, clips } = setup(async function* (history, signal) {
+    const text = history.at(-1)!.text;
+    asked.push(text);
+    if (asked.length < 3) await Promise.race([sorted.promise, aborted(signal)]);
+    if (signal.aborted) return;
+    yield () => {
+      started.push(text);
+      return 'Let me check.';
+    };
+  });
+  void conv.heard(say('TARS, delete the standup.'));
+  await settle();
+  void conv.heard(say('Yeah, TARS.'));
+  await settle();
+  void conv.heard(say('TARS, the one on Friday.'));
+  await settle();
+  assert.deepEqual(started, ['TARS, delete the standup. Yeah, TARS. TARS, the one on Friday.']);
+  assert.equal(clips.length, 1);
+});
+
+timed('a request that already started, or that someone else made, is not repeated', async () => {
+  const asked: Line[][] = [];
+  const { conv } = setup(async function* (history, signal) {
+    asked.push(history);
+    if (history.at(-1)!.speaker === 'Ben') await aborted(signal);
+    else yield () => 'Let me check.';
+  });
+  void conv.heard(say('TARS, delete the standup.'));
+  await settle();
+  void conv.heard(say('TARS, thanks.', 'Ben'));
+  await settle();
+  void conv.heard(say('TARS, how are you?'));
+  await settle();
+  assert.deepEqual(asked.map((h) => h.at(-1)!.text), ['TARS, delete the standup.', 'TARS, thanks.', 'TARS, how are you?']);
+  assert.equal(asked[2].length, 3);
+});
+
+timed('a person who calls themselves by the name of the agent is told apart from it', async () => {
+  let seen: Line[] = [];
+  const { conv } = setup((history) => {
+    seen = history;
+    return lines('Yes.');
+  });
+  void conv.heard(say('Should I delete the standup?', 'tars '));
+  await settle();
+  void conv.heard(say('Yes, TARS.'));
+  await settle();
+  assert.deepEqual(seen.map((l) => l.speaker), ['tars  (guest)', 'Ana']);
 });

@@ -1,5 +1,6 @@
 import type { Line } from './brain.ts';
 import { shouldAnswer } from './gate.ts';
+import { isAllowed } from './jobs.ts';
 import { sentences } from './sentences.ts';
 import type { Utterance } from './turns.ts';
 import type { Voice } from './voice.ts';
@@ -21,6 +22,7 @@ type Answer = {
   finished: Promise<void>[];
   playing: boolean;
   complete: boolean; // false once any sentence failed or was cut off
+  waiting?: Line[]; // what was asked, for as long as nothing was said or started in return
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -41,10 +43,10 @@ type Options = {
 const APOLOGY = 'Sorry, I had a problem answering that.';
 const REPLY_MS = 10_000;
 const TALK_MS = 500;
-// Captions trail the voice, and a question only counts as finished 1.2 s after its last caption. Less would talk over it.
 // The prompt forbids this, but the small local model said it anyway.
 const DENIES_AI = /\bI(?:['\u2019]m| am) (?:not (?:an? )?(?:AI|bot|robot|machine|computer|program)|(?:an? )?(?:real |actual )?(?:human|person))\b/i;
 const MAX_SENTENCES = 3; // small models ramble, whatever the prompt says
+// Captions trail the voice, and a question only counts as finished 1.2 s after its last caption. Less would talk over it.
 const QUIET_MS = 1500;
 const GIVE_UP_MS = 60_000;
 const POLL_MS = 100;
@@ -80,7 +82,7 @@ export class Conversation {
 
   async heard(u: Utterance): Promise<void> {
     if (this.stopped) return;
-    this.history.push({ speaker: u.speaker, text: u.text });
+    this.history.push(this.lineOf(u));
     this.o.log('heard', { speaker: u.speaker, text: u.text });
     const id = ++this.seq;
     this.hints++; // a hint still being looked at is out of date now
@@ -94,8 +96,26 @@ export class Conversation {
     if (this.stopped || id < this.latest) return;
     if (this.ignores(u.text, people)) return;
     this.latest = id;
+    const { history, waiting } = this.withWaiting(this.history.slice(0, end));
     if (this.current) this.abort(this.current);
-    await this.take(u.changedAt, (a) => this.run(a, this.reply(a, this.history.slice(0, end)), true));
+    await this.take(u.changedAt, (a) => {
+      a.waiting = waiting;
+      return this.run(a, this.reply(a, history), true);
+    });
+  }
+
+  // The agent's own lines carry its name, so nobody else may use it: a guest could fake a question of the agent's.
+  private lineOf(u: Utterance): Line {
+    return { speaker: isAllowed(u.speaker, [this.o.agentName]) ? `${u.speaker} (guest)` : u.speaker, text: u.text };
+  }
+
+  // Someone who adds words before the answer starts is still on the same request. Without this, "Delete the standup." and then "yeah" would lose it.
+  private withWaiting(history: Line[]): { history: Line[]; waiting: Line[] } {
+    const last = history[history.length - 1];
+    const before = this.current?.waiting ?? [];
+    if (before[0]?.speaker !== last.speaker) return { history, waiting: [last] };
+    const waiting = [...before, last];
+    return { history: [...history.filter((l) => !waiting.includes(l)), { speaker: last.speaker, text: waiting.map((l) => l.text).join(' ') }], waiting };
   }
 
   // Takes the words so far at a short pause, and starts thinking about them. heard() uses that if the words stay the same.
@@ -105,7 +125,7 @@ export class Conversation {
     this.draft = undefined;
     const people = await this.o.meeting.otherPeople().catch(() => 2);
     if (this.stopped || hint !== this.hints || this.ignores(u.text, people)) return;
-    const history = [...this.history, { speaker: u.speaker, text: u.text }];
+    const { history } = this.withWaiting([...this.history, this.lineOf(u)]);
     const ctrl = new AbortController();
     const it = this.o.think(history, ctrl.signal)[Symbol.asyncIterator]();
     const first = it.next();
@@ -253,7 +273,10 @@ export class Conversation {
       next()
         .then(({ done, value }) => {
           if (done || a.model.signal.aborted) resolve({ done: true, value: undefined });
-          else resolve({ done: false, value: typeof value === 'function' ? value() : value });
+          else if (typeof value === 'function') {
+            a.waiting = undefined;
+            resolve({ done: false, value: value() });
+          } else resolve({ done: false, value });
         })
         .catch(reject)
         .finally(() => clearTimeout(timer));
@@ -289,6 +312,7 @@ export class Conversation {
       if (isReply) this.o.log('first-sound', { afterCaptionMs: waited });
       else this.o.log('announce-sound', { afterReadyMs: waited });
     }
+    a.waiting = undefined;
     a.clips.add(clip);
     a.finished.push(
       clip.done
