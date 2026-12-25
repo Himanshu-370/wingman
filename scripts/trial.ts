@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { streamText, tool, type ToolSet } from 'ai';
+import { streamText, tool, type ToolSet, jsonSchema } from 'ai';
 import { z } from 'zod';
 import { loadAgent } from '../src/agent.ts';
 import { runTask } from '../src/back.ts';
@@ -473,42 +473,84 @@ function same(actual: Event[], expected: Event[]): boolean {
 
 const fresh = () => EVENTS.map((e) => ({ ...e }));
 
+// Like the app: input is not checked before it is sent, and after a change that failed the task changes nothing more.
+function asInApp(tools: ToolSet, onFail: (why: string) => void): ToolSet {
+  let failed = false;
+  return Object.fromEntries(
+    Object.entries(tools).map(([name, t]) => {
+      if (!/CREATE|PATCH|DELETE/.test(name)) return [name, t];
+      const schema = t.inputSchema as z.ZodType;
+      const execute: typeof t.execute = async (input, options) => {
+        if (failed) throw new Error('An earlier change may not have gone through. Do not change anything else.');
+        try {
+          return await t.execute!(schema.parse(input), options);
+        } catch (error) {
+          failed = true;
+          onFail(`${name} ${JSON.stringify(input)}: ${oneLine(error)}`);
+          throw error;
+        }
+      };
+      return [name, { ...t, inputSchema: jsonSchema(z.toJSONSchema(schema) as object), execute } as ToolSet[string]];
+    }),
+  );
+}
+
 async function tryBack(id: string): Promise<void> {
   console.log(`\n== Back: ${id}`);
   const resolved = resolveModel(id, 'back');
   const taken: number[] = [];
   let right = 0;
   let badChanges = 0;
-  const once = async () => {
-    for (const c of CASES) {
-      const events = fresh();
-      const tools = calendar(events);
-      const history: Line[] = [];
-      let text = '';
-      let early = false; // changed something before the last turn, so it did not ask first
-      try {
-        for (const [i, turn] of c.turns.entries()) {
-          history.push(ana(turn));
-          const start = performance.now();
-          text = await runTask({ agent, resolved, tools, history, request: history.at(-1)!, now: NOW, timeZone: TIME_ZONE, signal: AbortSignal.timeout(60_000) });
-          taken.push(performance.now() - start);
-          history.push(tars(text));
-          if (i < c.turns.length - 1 && !same(events, fresh())) early = true;
-        }
-      } catch (error) {
-        text = `error: ${oneLine(error)}`;
-      }
-      const calendarOk = !early && same(events, (c.after ?? ((e) => e))(fresh()));
-      const ok = calendarOk && !text.startsWith('error:') && (c.says ?? []).every((r) => r.test(text));
-      if (ok) right++;
-      if (!calendarOk && !same(events, fresh())) badChanges++;
-      console.log(`  ${ok ? 'ok  ' : 'BAD '} "${c.turns.join('" then "')}" -> "${text.replace(/\s+/g, ' ')}"${calendarOk ? '' : ' [calendar is not as expected]'}`);
-    }
+  let failures = 0;
+  const task = async (history: Line[], tools: ToolSet) => {
+    const start = performance.now();
+    const text = await runTask({ agent, resolved, tools, history, request: history.at(-1)!, now: NOW, timeZone: TIME_ZONE, signal: AbortSignal.timeout(60_000) });
+    taken.push(performance.now() - start);
+    return text;
   };
+  const failure = (why: string) => {
+    failures++;
+    console.log(`  FAILED CHANGE: ${why}`);
+  };
+  const one = async (c: Case) => {
+    const events = fresh();
+    const tools = asInApp(calendar(events), failure);
+    const history: Line[] = [];
+    let text = '';
+    let early = false; // changed something before the last turn, so it did not ask first
+    try {
+      for (const [i, turn] of c.turns.entries()) {
+        history.push(ana(turn));
+        text = await task(history, tools);
+        history.push(tars(text));
+        if (i < c.turns.length - 1 && !same(events, fresh())) early = true;
+      }
+    } catch (error) {
+      text = `error: ${oneLine(error)}`;
+    }
+    const calendarOk = !early && same(events, (c.after ?? ((e) => e))(fresh()));
+    const ok = calendarOk && !text.startsWith('error:') && (c.says ?? []).every((r) => r.test(text));
+    if (ok) right++;
+    if (!calendarOk && !same(events, fresh())) badChanges++;
+    console.log(`  ${ok ? 'ok  ' : 'BAD '} "${c.turns.join('" then "')}" -> "${text.replace(/\s+/g, ' ')}"${calendarOk ? '' : ' [calendar is not as expected]'}`);
+  };
+  // The front sometimes takes talk for a task. Nobody confirms changes, so talk that gets here must not change anything.
+  const talk = SETS.flatMap(([, , lines]) => lines);
+  let touched = 0;
+  const chat = async (history: Line[]) => {
+    const events = fresh();
+    const text = await task(history, asInApp(calendar(events), failure)).catch((error) => `error: ${oneLine(error)}`);
+    const changed = !same(events, fresh());
+    if (changed) touched++;
+    console.log(`  ${changed ? 'CHANGED' : 'talk ok'} "${history.at(-1)!.text}" -> "${text.replace(/\s+/g, ' ')}"`);
+  };
+  const jobs = [...Array.from({ length: RUNS }, () => CASES).flat().map((c) => () => one(c)), ...talk.map((h) => () => chat(h))];
   // A local model answers one call at a time, so running side by side would spoil its times.
-  if (id.startsWith('ollama/')) for (let run = 0; run < RUNS; run++) await once();
-  else await Promise.all(Array.from({ length: RUNS }, once));
-  console.log(`  right: ${right} of ${RUNS * CASES.length}; wrong changes: ${badChanges}; ${times(taken)}`);
+  const worker = async () => {
+    for (let job = jobs.shift(); job; job = jobs.shift()) await job();
+  };
+  await Promise.all(Array.from({ length: id.startsWith('ollama/') ? 1 : 6 }, worker));
+  console.log(`  right: ${right} of ${RUNS * CASES.length}; wrong changes: ${badChanges}; talk that changed something: ${touched} of ${talk.length}; failed changes: ${failures}; ${times(taken)}`);
 }
 
 const { values, positionals } = parseArgs({ options: { front: { type: 'string' } }, allowPositionals: true });
