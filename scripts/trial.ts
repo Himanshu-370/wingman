@@ -364,6 +364,8 @@ const CASES: Case[] = [
   { turns: ['Cancel the dentist today.'], after: without('e03') },
   { turns: ['Move my sync on Wednesday to four.', 'The second one.'], after: moved('e07', '2026-12-30T16:00:00', '2026-12-30T16:30:00') },
   { turns: ["What's on my calendar on Thursday?"], says: [/budget/i] },
+  { turns: ['Move lunch with Ben to two, and what does API stand for?'], after: moved('e05', '2026-12-29T14:00:00', '2026-12-29T15:00:00'), says: [/interface/i] },
+  { turns: ['Who wrote Hamlet, and when is my budget call?'], says: [/shakespeare/i, /two|2/i] },
 ];
 
 // New events match on time and on a word in the title, since the model chooses the exact title.
