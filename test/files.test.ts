@@ -291,6 +291,7 @@ test('a full tool block loads', () => {
         check: 'list-calendars',
         read: ['list-calendars', 'list-events', 'get-event'],
         change: { 'create-event': null, 'update-event': 'get-event' },
+        set: {},
       },
     });
   });
@@ -298,13 +299,16 @@ test('a full tool block loads', () => {
 
 test('a tool needs only a command', () => {
   withTool('    command: node\n', (load) => {
-    assert.deepEqual(load().tools, { calendar: { command: 'node', args: [], env: {}, read: [], change: {} } });
+    assert.deepEqual(load().tools, { calendar: { command: 'node', args: [], env: {}, read: [], change: {}, set: {} } });
   });
 });
 
 test('mistakes in a tool block throw one line naming the field', () => {
   const cases: [string, RegExp][] = [
-    ['    args: [x]\n', /tools\.calendar\.command/],
+    ['    args: [x]\n', /tools\.calendar": needs either command or composio/],
+    ['    command: node\n    composio: [gmail]\n', /needs either command or composio/],
+    ['    composio: []\n', /tools\.calendar\.composio/],
+    ['    composio: [gmail]\n    set: { a: [1] }\n', /tools\.calendar\.set\.a/],
     [`${CALENDAR}    shell: true\n`, /"shell" is not allowed/],
     [CALENDAR.replace('list-events,', 'update-event,'), /"update-event" is in both read and change/],
     [CALENDAR.replace('update-event: get-event', 'update-event: look'), /"look" must be listed under read/],
@@ -321,4 +325,17 @@ test('mistakes in a tool block throw one line naming the field', () => {
 
 test('a tool name with odd characters is refused without echoing them', () => {
   withTool('    command: node\n', (load) => assert.doesNotMatch(messageOf(load), CONTROL), '"a\\e[31m"');
+});
+
+test('apps through Composio load, and need the Composio key', () => {
+  withTool('    composio: [googlecalendar]\n    set: { send_updates: none }\n', (load) => {
+    assert.deepEqual(load().tools, { calendar: { composio: ['googlecalendar'], args: [], env: {}, read: [], change: {}, set: { send_updates: 'none' } } });
+  });
+  const saved = process.env.COMPOSIO_API_KEY;
+  delete process.env.COMPOSIO_API_KEY;
+  try {
+    assert.throws(() => requireKey('composio'), /COMPOSIO_API_KEY is not set/);
+  } finally {
+    if (saved !== undefined) process.env.COMPOSIO_API_KEY = saved;
+  }
 });

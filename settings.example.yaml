@@ -5,17 +5,15 @@ model:
   # front: anthropic/claude-haiku-5-5   # hosted alternative, needs ANTHROPIC_API_KEY in keys.env
   # back: anthropic/claude-sonnet-5-6     # does the tasks; without it, front does them
 tools: {}
-# To use your Google Calendar, follow "Calendar" in the README, delete the line above and uncomment this:
+# To use your Google Calendar and Meet links, follow "Calendar and meetings" in the README, delete the line above and uncomment this:
 # tools:
 #   calendar:
-#     command: node
-#     args: [.wingman/tools/node_modules/@cocal/google-calendar-mcp/build/index.js]
-#     env:
-#       GOOGLE_OAUTH_CREDENTIALS: /Users/you/.config/google-calendar-mcp/gcp-oauth.keys.json
-#     check: list-calendars                # called once at the start, to see that you are still signed in
-#     read: [list-calendars, list-events, search-events, get-event, get-freebusy]
-#     change:                              # each needs your typed yes; the second name shows what is about to change
-#       create-event: null
-#       update-event: get-event
-#       delete-event: get-event
-#       respond-to-event: get-event
+#     composio: [googlecalendar, googlemeet]   # needs COMPOSIO_API_KEY in keys.env
+#     check: GOOGLECALENDAR_LIST_CALENDARS     # called once at the start, to see that it works
+#     read: [GOOGLECALENDAR_LIST_CALENDARS, GOOGLECALENDAR_EVENTS_LIST, GOOGLECALENDAR_FIND_EVENT, GOOGLECALENDAR_EVENTS_GET]
+#     change:                                  # each needs your typed yes; the second name shows what is about to change
+#       GOOGLECALENDAR_CREATE_EVENT: null
+#       GOOGLECALENDAR_PATCH_EVENT: GOOGLECALENDAR_EVENTS_GET
+#       GOOGLECALENDAR_DELETE_EVENT: GOOGLECALENDAR_EVENTS_GET
+#       GOOGLEMEET_CREATE_MEET: null
+#     set: { send_updates: none }              # no emails to guests, unless the request asks for them

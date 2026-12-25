@@ -23,7 +23,7 @@ const MEET = /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}(?:[/?#]|$
 // Names, captions, provider errors and model text come from strangers or a model: drop control characters, hide keys, keep it short.
 function clean(text: string, max = 1000): string {
   let out = text;
-  for (const name of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']) {
+  for (const name of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'COMPOSIO_API_KEY']) {
     const value = process.env[name];
     if (value && value.length >= 8) out = out.split(value).join('[key]');
   }
@@ -87,14 +87,15 @@ async function main(): Promise<void> {
   const back = settings.model.back ?? front;
   requireKey(front);
   if (usesTools) requireKey(back);
+  if (agent.tools.some((name) => settings.tools[name]?.composio)) requireKey('composio');
   const resolved = resolveModel(front);
   const resolvedBack = resolveModel(back, 'back');
   await checkModel('Front', front, resolved);
   if (usesTools) {
     if (back !== front) await checkModel('Back', back, resolvedBack);
     toolbox = await openToolbox(agent.tools, settings).catch((error: unknown) => {
-      const hint = detail(error).startsWith('Tool "calendar" ') ? ' See "Calendar" in the README.' : '';
-      throw new Error(`${detail(error, 300).replace(/\.+$/, '')}.${hint}`);
+      const hint = detail(error).startsWith('Tool "calendar" ') ? ' See "Calendar and meetings" in the README.' : '';
+      throw new Error(`${detail(error, 600).replace(/\.+$/, '')}.${hint}`);
     });
   }
 

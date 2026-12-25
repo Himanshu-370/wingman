@@ -20,6 +20,7 @@ function setup(t: TestContext, tool: Partial<ToolConfig> = {}) {
     args: [SERVER],
     read: ['list', 'get'],
     change: { set: 'get', broken: null, hang: null },
+    set: {},
     ...tool,
     env: { LOG: file, ...tool.env },
   };

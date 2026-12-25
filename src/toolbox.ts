@@ -1,6 +1,7 @@
 import { createMCPClient, type MCPClient } from '@ai-sdk/mcp';
 import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
 import type { ToolSet } from 'ai';
+import { openSession } from './composio.ts';
 import type { Settings, ToolConfig } from './settings.ts';
 
 export type Change = { tool: string; input: unknown; current?: string };
@@ -25,18 +26,46 @@ const reason = (error: unknown) => plain(error instanceof Error ? error.message 
 
 type Result = { content?: { type: string; text?: string }[]; isError?: boolean };
 const textOf = (result: unknown) => ((result as Result).content ?? []).map((part) => part.text ?? `(${part.type})`).join('\n');
-const failed = (result: unknown) => (result as Result).isError === true;
+
+// Composio puts its own verdict in the text: {"successful": false, "error": "..."}.
+function verdict(result: unknown): { successful?: unknown; error?: unknown } {
+  try {
+    return JSON.parse(textOf(result)) ?? {};
+  } catch {
+    return {};
+  }
+}
+const failed = (result: unknown) => (result as Result).isError === true || verdict(result).successful === false;
+const whyFailed = (result: unknown) => {
+  const { error } = verdict(result);
+  return plain(typeof error === 'string' ? error : textOf(result));
+};
+
+async function transportFor(config: ToolConfig, timeout: number) {
+  if (!config.composio) return new StdioMCPTransport({ command: config.command!, args: config.args, env: config.env, stderr: 'ignore' });
+  const key = process.env.COMPOSIO_API_KEY ?? '';
+  const session = await openSession({ apps: config.composio, tools: [...config.read, ...Object.keys(config.change)], key, signal: AbortSignal.timeout(timeout) });
+  if (session.missing.length) {
+    // The spaces keep the brackets out of the link when it is clicked in a terminal.
+    const links = session.missing.map(({ app, link }) => `${plain(app)} ( ${link} )`).join(', ');
+    throw new NotConnected(`Not connected yet: ${links}. Open each link, sign in, then join again`);
+  }
+  return { type: 'http' as const, url: session.url, headers: { 'x-api-key': key }, redirect: 'error' as const };
+}
+
+class NotConnected extends Error {}
 
 async function open(name: string, config: ToolConfig, timeout: number): Promise<Opened> {
   let client: MCPClient;
   try {
     client = await createMCPClient({
-      transport: new StdioMCPTransport({ command: config.command, args: config.args, env: config.env, stderr: 'ignore' }),
+      transport: await transportFor(config, timeout),
       clientName: 'wingman',
       initializationOptions: { timeout },
       onUncaughtError: () => {}, // a program that dies later makes its next call fail, which is handled there
     });
   } catch (error) {
+    if (error instanceof NotConnected) throw error;
     throw new Error(`Tool "${name}" did not start: ${reason(error)}`);
   }
   try {
@@ -54,7 +83,7 @@ async function open(name: string, config: ToolConfig, timeout: number): Promise<
       const result = await client.callTool({ name: config.check, arguments: {}, options: { timeout } }).catch((error: unknown) => {
         throw new Error(`Tool "${name}" started but is not working: ${reason(error)}`);
       });
-      if (failed(result)) throw new Error(`Tool "${name}" started but is not working: ${plain(textOf(result))}`);
+      if (failed(result)) throw new Error(`Tool "${name}" started but is not working: ${whyFailed(result)}`);
     }
     const tools = client.toolsFromDefinitions({ tools: wanted.map((tool) => definitions.get(tool)!) }) as ToolSet;
     return { name, config, client, definitions, tools };
@@ -67,10 +96,11 @@ async function open(name: string, config: ToolConfig, timeout: number): Promise<
 const propertiesOf = (definition: Definition) => (definition.inputSchema.properties ?? {}) as Record<string, { default?: unknown }>;
 
 // What the program would fill in by itself, such as emailing every guest, has to be on screen before the yes.
-function withDefaults(input: Record<string, unknown>, definition: Definition): Record<string, unknown> {
+function withDefaults(input: Record<string, unknown>, definition: Definition, set: ToolConfig['set']): Record<string, unknown> {
   const full = { ...input };
   for (const [key, property] of Object.entries(propertiesOf(definition))) {
-    if (full[key] === undefined && property.default !== undefined) full[key] = property.default;
+    const value = set[key] ?? property.default;
+    if (full[key] === undefined && value !== undefined) full[key] = value;
   }
   return full;
 }
@@ -90,13 +120,13 @@ function guarded({ name, config, client, definitions, tools }: Opened, hooks: Ta
         };
         signal.throwIfAborted();
         if (state.declined) throw decline();
-        const full = withDefaults(input as Record<string, unknown>, definitions.get(tool)!);
+        const full = withDefaults(input as Record<string, unknown>, definitions.get(tool)!, config.set);
         let current: string | undefined;
         if (show) {
           const known = propertiesOf(definitions.get(show)!);
           const args = Object.fromEntries(Object.entries(full).filter(([key]) => key in known));
           const result = await client.callTool({ name: show, arguments: args, options: { signal } });
-          if (failed(result)) throw new Error(`Could not read the item first, so nothing was changed: ${plain(textOf(result))}`);
+          if (failed(result)) throw new Error(`Could not read the item first, so nothing was changed: ${whyFailed(result)}`);
           current = textOf(result);
         }
         if (!(await hooks.approve({ tool: `${name}_${tool}`, input: full, current }, signal))) throw decline();

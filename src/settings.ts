@@ -5,27 +5,34 @@ import { z } from 'zod';
 
 // read and change list the tools the agent may use. change maps each one to the read tool that shows what it is about to change,
 // or to null when there is nothing to show yet.
+// A tool is either a program on this machine (command) or apps reached through Composio (composio).
+// set fills in fields the model left out, so that a program's own default, such as emailing every guest, is not used unseen.
 export type ToolConfig = {
-  command: string;
+  command?: string;
+  composio?: string[];
   args: string[];
   env: Record<string, string>;
   check?: string; // a read tool without required inputs, called once at the start
   read: string[];
   change: Record<string, string | null>;
+  set: Record<string, string | number | boolean>;
 };
 
 export type Settings = { allowed_speakers: string[]; model: { front: string; back?: string }; tools: Record<string, ToolConfig> };
 
 const ToolSchema = z
   .strictObject({
-    command: z.string().min(1),
+    command: z.string().min(1).optional(),
+    composio: z.array(z.string().regex(/^[a-z0-9_-]+$/)).min(1).optional(),
     args: z.array(z.string()).default([]),
     env: z.record(z.string(), z.string()).default({}),
     check: z.string().optional(),
     read: z.array(z.string()).default([]),
     change: z.record(z.string(), z.string().nullable()).default({}),
+    set: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({}),
   })
   .superRefine((t, ctx) => {
+    if (!t.command === !t.composio) ctx.addIssue('needs either command or composio');
     for (const name of t.read) if (name in t.change) ctx.addIssue(`"${name}" is in both read and change`);
     for (const name of [t.check, ...Object.values(t.change)]) {
       if (name && !t.read.includes(name)) ctx.addIssue(`"${name}" must be listed under read`);
@@ -41,6 +48,7 @@ const SettingsSchema = z.strictObject({
 const KEY_FOR_PROVIDER = new Map([
   ['anthropic', 'ANTHROPIC_API_KEY'],
   ['openai', 'OPENAI_API_KEY'],
+  ['composio', 'COMPOSIO_API_KEY'],
 ]);
 
 export function loadSettings(dir = '.'): Settings {
@@ -75,7 +83,8 @@ export function loadSettings(dir = '.'): Settings {
   return parsed.data;
 }
 
-export function requireKey(modelId: string): void {
-  const name = KEY_FOR_PROVIDER.get(modelId.split('/')[0]);
+// Takes a model ID, or just the name of a provider.
+export function requireKey(id: string): void {
+  const name = KEY_FOR_PROVIDER.get(id.split('/')[0]);
   if (name && !process.env[name]) throw new Error(`${name} is not set. Add it to keys.env in your Wingman folder.`);
 }

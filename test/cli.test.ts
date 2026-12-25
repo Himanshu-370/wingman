@@ -224,7 +224,7 @@ test('a calendar that is signed out points to the README, and its program is sto
   const { dir, log } = toolProject({});
   try {
     const result = await runCli(['join', 'tars', LINK], { cwd: dir, node: MODELS_OK });
-    assertOneLine(result, /Tool "calendar" started but is not working: Signed out\..*See "Calendar" in the README\.$/);
+    assertOneLine(result, /Tool "calendar" started but is not working: Signed out\..*See "Calendar and meetings" in the README\.$/);
     const { pid } = JSON.parse(readFileSync(log, 'utf8').split('\n')[0]);
     assert.throws(() => process.kill(pid, 0), /ESRCH/);
     assert.equal(existsSync(join(dir, '.wingman')), false);

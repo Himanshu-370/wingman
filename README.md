@@ -2,7 +2,7 @@
 
 Describe an AI teammate in one markdown file, give it a Google Meet link, and it joins the call and talks. It runs on your own machine, with your own model.
 
-This is an early version. It can listen, talk, and use your Google Calendar if you set that up. The design is in [wingman-design.md](wingman-design.md).
+This is an early version. It can listen, talk, and use your Google Calendar and Meet if you set that up. The design is in [wingman-design.md](wingman-design.md).
 
 ## What you need
 
@@ -51,39 +51,28 @@ Join the meeting from a phone, or wear headphones, so the bot's voice doesn't go
 
 **Tell people it is listening.** The bot hears everything said in the call and saves a transcript in `.wingman/runs` on your machine. With a hosted model, what people say is also sent to that provider. Some places require everyone's consent.
 
-## Calendar
+## Calendar and meetings
 
-With this, people on your list can ask the agent about your calendar, or ask it to add, move or cancel events. The agent for it is `tars-calendar`.
+With this, people on your list can ask the agent about your calendar, or ask it to set up, move or cancel events and make Meet links. The agent for it is `tars-calendar`. It reaches your apps through [Composio](https://composio.dev), a service that connects many apps in one place.
 
 **Know this first**
 
 - Everyone in the call hears the answers, and can ask the agent to repeat what it said.
 - The agent recognises people by their display name in Meet, which can be faked. Someone using your name could ask what is on your calendar.
 - Nobody can change anything that way. Every change waits for you to type `yes` in your terminal.
-- The calendar access comes from [google-calendar-mcp](https://github.com/nspady/google-calendar-mcp), a separate open-source program that runs on your machine. It can read and change your calendar.
-- With a hosted `back` model, your calendar results and the recent conversation go to that provider.
+- Composio holds the access to the apps you connect, and your requests and their results pass through it. It was broken into in May 2026 ([its own report](https://composio.dev/blog/composio-may-2026-security-incident)). Connect only what you need. You can disconnect an app in Composio's dashboard, and remove its access in your Google account.
+- With a hosted `back` model, your calendar results and the recent conversation go to that provider too.
 
 **Set it up**
 
-1. Install the calendar program into Wingman's folder:
+1. In the [Composio dashboard](https://dashboard.composio.dev), select **Platform**, then your project, then **Settings** and **API Keys**. Create a key with "Session management" set to read and write, and "Session tool execution" set to write. It starts with `ak_`. A key that starts with `ck_` is from the "For You" side and does not work here.
+2. Add it to `keys.env` as `COMPOSIO_API_KEY=your-key`.
+3. In `settings.yaml`, put your name in `allowed_speakers` exactly as Meet shows it, choose a `back` model, and uncomment the calendar block. Use a hosted model such as `anthropic/claude-sonnet-5-6`: the small local one got most calendar tasks wrong in our tests.
+4. Join with `tars-calendar` instead of `tars`. The first time, it prints sign-in links for Google Calendar and Google Meet. Open them, sign in, then join again.
 
-   ```bash
-   npm install --prefix .wingman/tools --ignore-scripts @cocal/google-calendar-mcp@2.8.1
-   ```
+When someone on the list asks for a change, the terminal shows the event and exactly what will be sent. Type `yes` and press Enter to allow it. Anything else, or no answer within 2 minutes, means no. Guests are not emailed unless the request asks for it. New Meet links are shown in the terminal.
 
-2. In the [Google Cloud console](https://console.cloud.google.com), create a project and enable the Google Calendar API. Set up the OAuth consent screen as External, with your own address as a test user. Then create an OAuth client of type **Desktop app** and download its JSON file.
-3. Save that file as `~/.config/google-calendar-mcp/gcp-oauth.keys.json`. Keep it out of this folder.
-4. Sign in. A browser window opens:
-
-   ```bash
-   GOOGLE_OAUTH_CREDENTIALS="$HOME/.config/google-calendar-mcp/gcp-oauth.keys.json" node .wingman/tools/node_modules/@cocal/google-calendar-mcp/build/index.js auth
-   ```
-
-   While your Google project is in testing mode, this lasts 7 days. After that Wingman says the calendar is not working, and you run this command again.
-5. In `settings.yaml`, put your name in `allowed_speakers` exactly as Meet shows it, choose a `back` model, and uncomment the calendar block. Use the full path to the JSON file.
-6. Join with `tars-calendar` instead of `tars`.
-
-When someone on the list asks for a change, the terminal shows the event and exactly what will be sent. Type `yes` and press Enter to allow it. Anything else, or no answer within 2 minutes, means no.
+Composio's free plan has a monthly limit on calls.
 
 ## Make your own teammate
 
