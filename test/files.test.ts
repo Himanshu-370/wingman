@@ -338,3 +338,18 @@ test('apps through Composio load, and need the Composio key', () => {
     if (saved !== undefined) process.env.COMPOSIO_API_KEY = saved;
   }
 });
+
+test('a caption language is optional and has to look like a language tag', () => {
+  const dir = tempDir();
+  try {
+    const load = (line: string) => {
+      writeFile(dir, 'settings.yaml', `allowed_speakers: [Pat]\nmodel:\n  front: ollama/x\n${line}`);
+      return loadSettings(dir).caption_language;
+    };
+    assert.equal(load(''), undefined);
+    assert.equal(load('caption_language: en-IN\n'), 'en-IN');
+    assert.match(messageOf(() => load('caption_language: "Indian English"\n')), /field "caption_language"/);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});

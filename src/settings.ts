@@ -17,7 +17,7 @@ export type ToolConfig = {
   set: Record<string, string | number | boolean>;
 };
 
-export type Settings = { allowed_speakers: string[]; model: { front: string; back?: string }; tools: Record<string, ToolConfig> };
+export type Settings = { allowed_speakers: string[]; caption_language?: string; model: { front: string; back?: string }; tools: Record<string, ToolConfig> };
 
 const ToolSchema = z
   .strictObject({
@@ -38,6 +38,7 @@ const ToolSchema = z
 
 const SettingsSchema = z.strictObject({
   allowed_speakers: z.array(z.string()),
+  caption_language: z.string().regex(/^[a-z]{2,3}(-[a-z0-9]+)*$/i).optional(),
   model: z.strictObject({ front: z.string().min(1), back: z.string().min(1).optional() }),
   tools: z.record(z.string().regex(/^[a-z0-9-]+$/i), ToolSchema).default({}),
 });

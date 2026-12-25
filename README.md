@@ -94,6 +94,10 @@ Keep answers to one or two sentences.
 
 `heard_as` lists the ways captions get the name wrong. They count only when used to call the agent, as in "Taurus, what's next?". The run log notes each one it corrected. `voice` is the name of a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md). `tools` names what the agent may use, such as `[calendar]`. How each tool is started stays in your own `settings.yaml`, so an agent file you download cannot run programs.
 
+## If it mishears you
+
+Wingman reads Meet's captions, so it knows only what Meet wrote down. Set `caption_language` in `settings.yaml` to the kind of English you speak, such as `en-IN` or `en-GB`. The terminal says whether Meet accepted it.
+
 ## Known limits
 
 - Meet's captions sometimes mishear names, so it may miss "TARS" in a group call.

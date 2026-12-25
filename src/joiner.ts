@@ -15,6 +15,21 @@ export function fasterCaptions(): void {
   window.setInterval = faster as typeof window.setInterval;
 }
 
+type LanguagePage = { __vibeconfCall: { setCaptionLanguage(tag: string): Promise<{ ok: boolean; language?: string; error?: string }> } };
+
+// Meet writes the captions in one language per person, and it is the bot's own that counts here. Returns what happened, for the terminal.
+// The library can do this, but its public Call has no method for it. It clicks through Meet's settings, which can take a while.
+export async function setCaptionLanguage(page: Page | undefined, tag: string): Promise<string> {
+  try {
+    if (!page) throw new Error('no Meet page');
+    const r = await page.evaluate((t) => (window as unknown as LanguagePage).__vibeconfCall.setCaptionLanguage(t), tag);
+    if (r.ok) return `Caption language: ${r.language}`;
+    throw new Error(r.error);
+  } catch (error) {
+    return `The caption language was not changed: ${error instanceof Error ? error.message : error}`;
+  }
+}
+
 // The Meet tab, not a tab restored by Chrome. Undefined when there is none.
 function meetPage(context: BrowserContext): Page | undefined {
   return context.pages().find((p) => {
@@ -103,6 +118,8 @@ export async function joinMeet(
     name: string;
     profile: string;
     signal: AbortSignal;
+    captionLanguage?: string;
+    onNote(text: string): void;
     onState(s: string): void;
     onCaption(c: { id: string | number; speaker: string; text: string }): void;
     onSpeaking(name: string, on: boolean): void;
@@ -154,6 +171,9 @@ export async function joinMeet(
       end();
     }
   });
+
+  // Not awaited: the bot can already talk meanwhile.
+  if (o.captionLanguage) void setCaptionLanguage(page, o.captionLanguage).then((note) => leaving || over || o.onNote(note));
 
   return {
     play: (wav) => call.speak(wav),

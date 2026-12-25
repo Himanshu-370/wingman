@@ -234,6 +234,11 @@ async function main(): Promise<void> {
       name: `${agent.name} (AI)`,
       profile: join('.wingman', 'profile'),
       signal: controller.signal,
+      captionLanguage: settings.caption_language,
+      onNote: (text) => {
+        console.log(clean(text));
+        log('note', { text });
+      },
       onState: (state) => {
         console.log(`Call state: ${state}`);
         log('state', { state });

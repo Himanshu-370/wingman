@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import type { Call, Participant } from '@vibeconferencing/calls';
 import type { Page } from 'playwright-core';
-import { fasterCaptions, leaveCall, watchSpeaking } from '../src/joiner.ts';
+import { fasterCaptions, leaveCall, setCaptionLanguage, watchSpeaking } from '../src/joiner.ts';
 
 const person = (name: string, isSelf = false): Participant => ({ name, isSelf, speaking: false });
 
@@ -114,4 +114,20 @@ test('only the timer that reads the captions is sped up', (t) => {
 test('the installed library still reads the captions with the timer that is sped up', () => {
   const file = import.meta.resolve('@vibeconferencing/calls').replace(/[^/]*$/, 'providers/google-meet-provider.js');
   assert.match(readFileSync(new URL(file), 'utf8'), /setInterval\(\(\) => this\._checkCaptions\(\), 1000\)/);
+});
+
+test('the caption language is set in the page, and a failure is told instead of thrown', async (t) => {
+  const scope = globalThis as { window?: unknown };
+  t.after(() => delete scope.window);
+  const page = { evaluate: async (fn: (tag: string) => unknown, tag: string) => fn(tag) } as unknown as Page;
+  const answers = (answer: () => unknown) => (scope.window = { __vibeconfCall: { setCaptionLanguage: async () => answer() } });
+  answers(() => ({ ok: true, language: 'en-IN' }));
+  assert.equal(await setCaptionLanguage(page, 'en-IN'), 'Caption language: en-IN');
+  answers(() => ({ ok: false, error: 'language dropdown not found' }));
+  assert.equal(await setCaptionLanguage(page, 'en-IN'), 'The caption language was not changed: language dropdown not found');
+  answers(() => {
+    throw new Error('page closed');
+  });
+  assert.equal(await setCaptionLanguage(page, 'en-IN'), 'The caption language was not changed: page closed');
+  assert.match(await setCaptionLanguage(undefined, 'en-IN'), /not changed/);
 });
