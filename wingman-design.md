@@ -303,7 +303,7 @@ One person, about two minutes, four questions, no calendar requests. First sound
 | A seven-sentence answer | The local front model ignored the prompt | A reply now stops after three sentences |
 | It asked about an "API bug" nobody mentioned, and did not say it can use the calendar | The local front model makes things up, and the prompt never named its apps | It is told not to guess at people's work, and hears its apps when someone asks what it can do |
 
-While testing this, the local model also said "I'm not an AI" once. Such a sentence is now replaced in the code. In the same replayed questions `claude-haiku-5-5` made nothing up and answered better, but its first sentence took 1.1 to 1.2 s instead of 0.5 s, and everything said in the call would go to Anthropic.
+While testing this, the local model also said "I'm not an AI" once. Such a sentence is now replaced in the code. In the same replayed questions `claude-haiku-5-5` made nothing up and answered better, but its first sentence took 1.1 to 1.2 s instead of 0.5 s, and everything said in the call would go to Anthropic. The user chose to keep the front local (2026-12-25).
 
 ### Phases
 
