@@ -276,7 +276,7 @@ The user found the typed yes too much work, the replies slow, and the name often
 
 So the back stays Sonnet: Haiku was not faster here.
 
-The front model still takes talk for a task now and then (3 of 198 talk lines in the last trial). So all 76 different talk lines were also given straight to Sonnet as if they were tasks: none changed the calendar. No change failed in that run either, so the rule about failed changes did not get in the way.
+The front model still takes talk for a task now and then (3 of 228 talk lines in the last trial). So all 76 different talk lines were also given straight to Sonnet as if they were tasks: none changed the calendar. No change failed in that run either, so the rule about failed changes did not get in the way.
 
 **Where the time went, and what changed**
 
