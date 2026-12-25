@@ -97,7 +97,7 @@ Keep answers to one or two sentences.
 
 ## If it mishears you
 
-Wingman reads Meet's captions, so it knows only what Meet wrote down. Set `caption_language` in `settings.yaml` to the kind of English you speak, such as `en-IN` or `en-GB`. The terminal says whether Meet accepted it.
+Wingman reads Meet's captions, so it knows only what Meet wrote down. Set `caption_language` in `settings.yaml` to the kind of English you speak, such as `en-IN` or `en-GB`. The terminal says whether Meet accepted it. In our test calls `en-IN` wrote "can u" and "hu r u", so go back if your setting makes things worse.
 
 ## Known limits
 

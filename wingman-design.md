@@ -322,6 +322,24 @@ The task trial after these fixes: 57 of 57 right, no wrong changes, and none of 
 
 Known and left for later: a sign-in that ends during a call gives a general apology without a link. If a change hangs for a minute, the agent asks the user to check it, and a repeated request could then make it twice. Invisible characters in an event title are not removed from the terminal.
 
+### Third live call of Phase 2 (2026-12-25)
+
+One person, three and a half minutes, the reviewed version.
+
+| Check | Result |
+|---|---|
+| Create, move and delete a made-up event, nothing to type | 3 of 3 right, 6.2 to 8.5 s each |
+| Lookup | Done in 6.0 s, but the answer waited 25 s for a quiet moment and was then talked over. The terminal showed it |
+| Caption language | Set to `en-IN` |
+| First sound | Median 1.7 s after the last caption, slowest 2.8 s. "Let me check." after 1.2 s |
+| Leaving with `q` | Meet confirmed it |
+
+Problems, not fixed yet:
+- With `en-IN`, Meet wrote "hu r u", "can u" and "watch on my calendar" for "how are you", "can you" and "what's on my calendar". The call before, without it, had no such words. One call each, so not certain, but it looks like a step back.
+- The local front model answered small talk oddly, asked to hear a weather question again, and once said that it cannot use the calendar.
+
+Not tried in any real call: saying "go on" after talking over an answer, a request that stops halfway, a misheard name, leaving with Ctrl+C with this version, and a group call with someone who is not on the list.
+
 ### Phases
 
 | Phase | You can | Done when |
