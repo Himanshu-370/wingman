@@ -189,6 +189,9 @@ Open Meetings uses its own transcription for calls without captions, such as pho
 | The calls library works on your Mac | Tested 2026-12-23: 2 of 2 guest joins, spoke, left cleanly after a fix |
 | Kokoro is fast enough from Node | Measured 2026-12-23 on an M5: full-size model 0.41 s for 2 words, 0.65 s for 7, 0.83 s for 10. The compressed model takes twice as long. Chosen: full size (326 MB), with replies that open with a few words |
 | A local front model is fast enough on your Mac (M5, 16 GB) | Measured: `qwen3.5:4b` with thinking off takes 0.55 s to its first sentence, 0.77 s at worst. Answer quality not judged. Open Meetings found that a model that thinks out loud first is a poor fit for the front |
+| The local front model knows when to hand a request to the back | Measured 2026-12-24 and 2026-12-25 with `qwen3.5:4b`. Given a tool, it used it 3 of 30 times. Asked "calendar or chat?" first, 30 of 30 on lines never used for tuning, 0 of 30 wrong. On lines that mix both, 28 of 30, and 3 of 30 wrong |
+| A local back model is good enough (M5, 16 GB) | No. `qwen3.5:4b` got 9 of the first 12 made-up calendar requests wrong, so that run was stopped |
+| A hosted back model is good enough | Measured 2026-12-25 on 12 made-up requests, 3 times each. `claude-sonnet-5-6`: 36 of 36, median 2.5 s, slowest 4.3 s. `claude-haiku-5-5`: 35 of 36, median 2.7 s, slowest 6.3 s, and one more answer gave a wrong date that the script missed. No wrong calendar changes from either. Cost not measured. Not yet tried on a real calendar |
 
 ## 11. Build order
 
@@ -265,3 +268,9 @@ Phase 1 starts with a speed check of Kokoro and two or three front models on you
 - One agent file, with personal settings kept separate (section 3).
 - The tech stack (section 5).
 - The three phases and the 3 second target (section 11).
+
+**Agreed 2026-12-24 and 2026-12-25 (Phase 2)**
+- The back model is `anthropic/claude-sonnet-5-6`. The front stays local. Calendar results and the recent conversation go to Anthropic when a task runs.
+- The front model sorts each request with a question of its own, CALENDAR or CHAT, instead of calling a tool.
+- The calendar comes from the community program `@cocal/google-calendar-mcp`, pinned to 2.8.1 and run locally.
+- Every calendar change needs a yes typed in the terminal. For lookups, a name on `allowed_speakers` is enough.
