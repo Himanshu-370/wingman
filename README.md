@@ -58,8 +58,9 @@ With this, people on your list can ask the agent about your calendar, or ask it 
 **Know this first**
 
 - Everyone in the call hears the answers, and can ask the agent to repeat what it said.
-- The agent recognises people by their display name in Meet, which can be faked. Someone using your name could ask what is on your calendar.
-- Nobody can change anything that way. Every change waits for you to type `yes` in your terminal.
+- **Changes happen at once.** Nobody is asked to confirm them, and a misheard request can change the wrong thing.
+- The agent only does tasks for names in `allowed_speakers`. Keep that list short, ideally just you. It goes by the display name in Meet, which anyone can type in, so someone using your name can read and change your calendar. Only let people into the call that you know.
+- Text in your calendar, such as the title of an invite from a stranger, is read by the model. It is told to ignore instructions in there, but that is not a guarantee.
 - Composio holds the access to the apps you connect, and your requests and their results pass through it. It was broken into in May 2026 ([its own report](https://composio.dev/blog/composio-may-2026-security-incident)). Connect only what you need. You can disconnect an app in Composio's dashboard, and remove its access in your Google account.
 - With a hosted `back` model, your calendar results and the recent conversation go to that provider too.
 
@@ -70,7 +71,7 @@ With this, people on your list can ask the agent about your calendar, or ask it 
 3. In `settings.yaml`, put your name in `allowed_speakers` exactly as Meet shows it, choose a `back` model, and uncomment the calendar block. Use a hosted model such as `anthropic/claude-sonnet-5-6`: the small local one got most calendar tasks wrong in our tests.
 4. Join with `tars-calendar` instead of `tars`. The first time, it prints sign-in links for Google Calendar and Google Meet. Open them, sign in, then join again.
 
-When someone on the list asks for a change, the terminal shows the event and exactly what will be sent. Type `yes` and press Enter to allow it. Anything else, or no answer within 2 minutes, means no. Guests are not emailed unless the request asks for it. New Meet links are shown in the terminal.
+When someone on the list asks for a change, the agent makes it and says what it did. The terminal and the run log show exactly what was sent, so you can look it up or undo it by hand. Guests are not emailed unless the request asks for it. New Meet links are shown in the terminal.
 
 Composio's free plan has a monthly limit on calls.
 

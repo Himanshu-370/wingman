@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import type { ToolSet } from 'ai';
-import { Approver } from '../src/approve.ts';
 import { instructions, type Line } from '../src/brain.ts';
 import { Conversation, type Meeting } from '../src/conversation.ts';
 import { isAllowed, Jobs } from '../src/jobs.ts';
-import type { Outcome, Toolbox } from '../src/toolbox.ts';
+import type { Toolbox } from '../src/toolbox.ts';
 
 const ana: Line[] = [{ speaker: 'Ana', text: 'move lunch' }];
 const guest: Line[] = [{ speaker: 'Ben', text: 'delete it' }];
@@ -26,7 +25,6 @@ function setup(t: TestContext, work: Work, announceResult: (text: string) => boo
   const logs: string[] = [];
   let hooks: Hooks;
   let runs = 0;
-  const approver = new Approver({ print: (text) => printed.push(text), interactive: true });
   const jobs = new Jobs({
     allowed: ['Ana'],
     toolbox: {
@@ -36,7 +34,6 @@ function setup(t: TestContext, work: Work, announceResult: (text: string) => boo
       },
       async close() {},
     },
-    approver,
     run: (_tools, _history, _request, signal) => {
       runs++;
       return work(hooks, signal);
@@ -49,17 +46,12 @@ function setup(t: TestContext, work: Work, announceResult: (text: string) => boo
     print: (text) => printed.push(text),
     log: (type, data) => logs.push(JSON.stringify({ type, ...data })),
   });
-  return { jobs, approver, printed, said, dropped, logs, runs: () => runs, output: () => printed.join('\n') };
+  return { jobs, printed, said, dropped, logs, runs: () => runs, output: () => printed.join('\n') };
 }
 
 const forever = () => new Promise<never>(() => {});
 
-// Asks for one change the way the toolbox does, with the outcome it would report.
-async function change(hooks: Hooks, signal: AbortSignal, after: Outcome = 'done'): Promise<boolean> {
-  const allowed = await hooks.approve({ tool: 'calendar_update-event', input: { title: 'secret title' } }, signal);
-  hooks.onOutcome(allowed ? after : 'declined');
-  return allowed;
-}
+const CHANGE = { tool: 'calendar_update-event', input: { title: 'Late lunch' } };
 
 test('names match whatever their capitals and spacing, but only whole names', () => {
   const allowed = ['Himanshu Singh'];
@@ -112,43 +104,35 @@ test('after 8 s it says once that it is still working, and drops that if the ans
   assert.equal(said.at(-1), 'Done.');
 });
 
-test('a change asks for a typed yes, names who asked, and does not say it is still working', async (t) => {
-  const { jobs, approver, said, dropped, output, logs } = setup(t, async (hooks, signal) => {
-    await change(hooks, signal);
+test('a change is shown in the terminal and the log, and nobody has to confirm it', async (t) => {
+  const { jobs, said, output, logs } = setup(t, async (hooks) => {
+    hooks.onSend(CHANGE);
+    hooks.onDone('ok');
     return 'Lunch is at two.';
   });
   jobs.request(ana);
   await settle();
-  assert.deepEqual(said, ['I need a yes in the terminal before I change that.']);
-  assert.match(output(), /Ana asked for a change/);
-  t.mock.timers.tick(100_000); // longer than the 60 s for work, which does not run while waiting
-  await settle();
-  assert.equal(said.length, 1);
-  approver.line('yes');
-  await settle();
-  assert.deepEqual(dropped, ['I need a yes in the terminal before I change that.']);
-  assert.equal(said.at(-1), 'Lunch is at two.');
+  assert.deepEqual(said, ['Lunch is at two.']);
+  assert.match(output(), /Ana asked for: calendar_update-event \{"title":"Late lunch"\}/);
   assert.match(output(), /Changes made: 1\./);
-  assert.match(logs.join('\n'), /calendar_update-event/);
-  assert.doesNotMatch(logs.join('\n'), /secret title/);
+  assert.match(logs.join('\n'), /"type":"change","tool":"calendar_update-event","input":\{"title":"Late lunch"\}/);
 });
 
 test('what is said at the end follows what really happened, not what the model wrote', async (t) => {
-  const cases: [Outcome[], string, RegExp][] = [
-    [['declined'], 'Okay, I left it as it was.', /No changes were made\./],
-    [['done', 'declined'], 'I made part of the change and left the rest. Please check what changed.', /Changes made: 1\./],
-    [['unclear'], 'That change may not have gone through. Please check it.', /No changes were made\. Not sure about 1 more\./],
-    [['done', 'unclear'], 'That change may not have gone through. Please check it.', /Changes made: 1\. Not sure about 1 more\./],
-    [['done', 'done'], 'All moved!', /Changes made: 2\./],
+  const cases: [number, number, string, RegExp][] = [
+    [1, 0, 'That change may not have gone through. Please check it.', /No changes were made\. Not sure about 1 more\./],
+    [2, 1, 'That change may not have gone through. Please check it.', /Changes made: 1\. Not sure about 1 more\./],
+    [2, 2, 'All moved!', /Changes made: 2\./],
   ];
-  for (const [outcomes, line, terminal] of cases) {
+  for (const [sent, done, line, terminal] of cases) {
     const { jobs, said, output } = setup(t, async (hooks) => {
-      outcomes.forEach((o) => hooks.onOutcome(o));
+      for (let i = 0; i < sent; i++) hooks.onSend(CHANGE);
+      for (let i = 0; i < done; i++) hooks.onDone('ok');
       return 'All moved!';
     });
     jobs.request(ana);
     await settle();
-    assert.equal(said.at(-1), line, outcomes.join());
+    assert.equal(said.at(-1), line, `${sent} sent, ${done} done`);
     assert.match(output(), terminal);
     t.mock.timers.reset();
   }
@@ -171,7 +155,8 @@ test('a failure is admitted, and the next request works', async (t) => {
 
 test('a failure after a change was sent asks for a check instead', async (t) => {
   const { jobs, said } = setup(t, async (hooks) => {
-    hooks.onOutcome('done');
+    hooks.onSend(CHANGE);
+    hooks.onDone('ok');
     throw new Error('model is down');
   });
   jobs.request(ana);
@@ -195,13 +180,11 @@ test('work is cut off after 60 s, even if the model ignores that', async (t) => 
 });
 
 test('a change still being sent when time runs out is unclear', async (t) => {
-  const { jobs, approver, said, output } = setup(t, async (hooks, signal) => {
-    await hooks.approve({ tool: 'x', input: {} }, signal);
+  const { jobs, said, output } = setup(t, async (hooks) => {
+    hooks.onSend(CHANGE);
     return forever();
   });
   jobs.request(ana);
-  await settle();
-  approver.line('yes');
   await settle();
   t.mock.timers.tick(60_000);
   await settle();
@@ -255,7 +238,6 @@ test('with a real conversation, a guest’s prompt never holds the part that was
   jobs = new Jobs({
     allowed: ['Ana'],
     toolbox: { forTask: () => ({}), close: async () => {} },
-    approver: new Approver({ print: () => {}, interactive: true }),
     run: async () => 'The doctor is at five.',
     announce: (text, signal) => conversation.announce(text, signal),
     print: () => {},
@@ -276,29 +258,27 @@ test('with a real conversation, a guest’s prompt never holds the part that was
   assert.match(prompts[1], /The doctor is at five\./);
 });
 
-test('stop ends the work, turns a waiting question into a no, and says nothing more', async (t) => {
-  const { jobs, approver, said, output } = setup(t, async (hooks, signal) => {
-    assert.equal(await change(hooks, signal), false);
-    return 'x';
-  });
-  jobs.request(ana);
-  await settle();
-  const before = said.length;
-  jobs.stop();
-  await settle();
-  assert.equal(approver.pending, false);
-  assert.equal(said.length, before);
-  assert.match(output(), /Nothing was changed/);
-});
-
-test('stop while a change is being sent says so in the terminal', async (t) => {
-  const { jobs, approver, output } = setup(t, async (hooks, signal) => {
-    await hooks.approve({ tool: 'x', input: {} }, signal);
+test('stop ends the work and says nothing more', async (t) => {
+  let signal!: AbortSignal;
+  const { jobs, said, output } = setup(t, (_hooks, s) => {
+    signal = s;
     return forever();
   });
   jobs.request(ana);
   await settle();
-  approver.line('yes');
+  jobs.stop();
+  await settle();
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(said, []);
+  assert.doesNotMatch(output(), /may not have gone through/);
+});
+
+test('stop while a change is being sent says so in the terminal', async (t) => {
+  const { jobs, output } = setup(t, async (hooks) => {
+    hooks.onSend(CHANGE);
+    return forever();
+  });
+  jobs.request(ana);
   await settle();
   jobs.stop();
   assert.match(output(), /That change may not have gone through\. Please check it\./);
@@ -306,13 +286,12 @@ test('stop while a change is being sent says so in the terminal', async (t) => {
 
 test('a meeting link from a finished change is shown in the terminal once, and not in the log', async (t) => {
   const { jobs, output, logs } = setup(t, async (hooks) => {
-    hooks.onOutcome('done', '{"hangoutLink":"https://meet.google.com/abc-defg-hij","entry":"https://meet.google.com/abc-defg-hij"}');
-    hooks.onOutcome('unclear', 'https://meet.google.com/zzz-zzzz-zzz');
+    hooks.onSend(CHANGE);
+    hooks.onDone('{"hangoutLink":"https://meet.google.com/abc-defg-hij","entry":"https://meet.google.com/abc-defg-hij"}');
     return 'The meeting is set.';
   });
   jobs.request(ana);
   await settle();
   assert.equal(output().match(/Meeting link: https:\/\/meet\.google\.com\/abc-defg-hij/g)?.length, 1);
-  assert.doesNotMatch(output(), /zzz/);
   assert.doesNotMatch(logs.join('\n'), /meet\.google/);
 });

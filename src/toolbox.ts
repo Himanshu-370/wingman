@@ -4,11 +4,10 @@ import type { ToolSet } from 'ai';
 import { openSession } from './composio.ts';
 import type { Settings, ToolConfig } from './settings.ts';
 
-export type Change = { tool: string; input: unknown; current?: string };
-// unclear: it was sent, but nobody can say whether it happened.
-export type Outcome = 'done' | 'declined' | 'unclear';
+export type Change = { tool: string; input: unknown };
 
-type TaskHooks = { approve(c: Change, signal: AbortSignal): Promise<boolean>; onOutcome(o: Outcome, result?: string): void };
+// A change that was sent but is never reported as done may or may not have happened.
+type TaskHooks = { onSend(c: Change): void; onDone(result: string): void };
 
 export interface Toolbox {
   forTask(o: TaskHooks): ToolSet;
@@ -28,7 +27,7 @@ type Result = { content?: { type: string; text?: string }[]; isError?: boolean }
 const textOf = (result: unknown) => ((result as Result).content ?? []).map((part) => part.text ?? `(${part.type})`).join('\n');
 
 // Composio puts its own verdict in the text: {"successful": false, "error": "..."}.
-function verdict(result: unknown): { successful?: unknown; error?: unknown; data?: unknown } {
+function verdict(result: unknown): { successful?: unknown; error?: unknown } {
   try {
     return JSON.parse(textOf(result)) ?? {};
   } catch {
@@ -41,18 +40,10 @@ const whyFailed = (result: unknown) => {
   return plain(typeof error === 'string' ? error : textOf(result));
 };
 
-// The item as it is now, cut down to the fields worth reading. Shown whole when none of them is there.
-function itemOf(result: unknown, show: string[]): string {
-  const whole = verdict(result);
-  const item = (whole.data ?? whole) as Record<string, unknown>;
-  const kept = Object.entries(item).filter(([key]) => show.includes(key));
-  return kept.length ? JSON.stringify(Object.fromEntries(kept)) : textOf(result);
-}
-
 async function transportFor(config: ToolConfig, timeout: number) {
   if (!config.composio) return new StdioMCPTransport({ command: config.command!, args: config.args, env: config.env, stderr: 'ignore' });
   const key = process.env.COMPOSIO_API_KEY ?? '';
-  const session = await openSession({ apps: config.composio, tools: [...config.read, ...Object.keys(config.change)], key, signal: AbortSignal.timeout(timeout) });
+  const session = await openSession({ apps: config.composio, tools: [...config.read, ...config.change], key, signal: AbortSignal.timeout(timeout) });
   if (session.missing.length) {
     // The spaces keep the brackets out of the link when it is clicked in a terminal.
     const links = session.missing.map(({ app, link }) => `${plain(app)} ( ${link} )`).join(', ');
@@ -84,7 +75,7 @@ async function open(name: string, config: ToolConfig, timeout: number): Promise<
       for (const definition of page.tools) definitions.set(definition.name, definition);
       cursor = page.nextCursor;
     } while (cursor);
-    const wanted = [...config.read, ...Object.keys(config.change)];
+    const wanted = [...config.read, ...config.change];
     const missing = wanted.find((tool) => !definitions.has(tool));
     if (missing) throw new Error(`Tool "${name}" has no "${plain(missing)}". Check read and change in settings.yaml.`);
     if (config.check) {
@@ -103,7 +94,7 @@ async function open(name: string, config: ToolConfig, timeout: number): Promise<
 
 const propertiesOf = (definition: Definition) => (definition.inputSchema.properties ?? {}) as Record<string, { default?: unknown }>;
 
-// What the program would fill in by itself, such as emailing every guest, has to be on screen before the yes.
+// What the program would fill in by itself, such as emailing every guest, is spelled out, so the record shows what was really sent.
 function withDefaults(input: Record<string, unknown>, definition: Definition, set: ToolConfig['set']): Record<string, unknown> {
   const full = { ...input };
   for (const [key, property] of Object.entries(propertiesOf(definition))) {
@@ -113,41 +104,25 @@ function withDefaults(input: Record<string, unknown>, definition: Definition, se
   return full;
 }
 
-function guarded({ name, config, client, definitions, tools }: Opened, hooks: TaskHooks, turn: <T>(work: () => Promise<T>) => Promise<T>, state: { declined: boolean }): ToolSet {
+function reported({ name, config, definitions, tools }: Opened, hooks: TaskHooks, turn: <T>(work: () => Promise<T>) => Promise<T>, state: { unclear: boolean }): ToolSet {
   const out: ToolSet = {};
   for (const tool of config.read) out[`${name}_${tool}`] = tools[tool];
-  for (const [tool, show] of Object.entries(config.change)) {
+  for (const tool of config.change) {
     const send = tools[tool].execute!;
     const execute: typeof send = (input, options) =>
       turn(async () => {
-        const signal = options.abortSignal ?? new AbortController().signal;
-        const decline = () => {
-          state.declined = true;
-          hooks.onOutcome('declined');
-          return new Error('The person said no. Nothing was changed. Do not try again.');
-        };
-        signal.throwIfAborted();
-        if (state.declined) throw decline();
+        options.abortSignal?.throwIfAborted();
+        // Trying again could make the same event twice.
+        if (state.unclear) throw new Error('An earlier change may not have gone through. Do not change anything else.');
         const full = withDefaults(input as Record<string, unknown>, definitions.get(tool)!, config.set);
-        let current: string | undefined;
-        if (show) {
-          const known = propertiesOf(definitions.get(show)!);
-          const args = Object.fromEntries(Object.entries(full).filter(([key]) => key in known));
-          const result = await client.callTool({ name: show, arguments: args, options: { signal } });
-          if (failed(result)) throw new Error(`Could not read the item first, so nothing was changed: ${whyFailed(result)}`);
-          current = itemOf(result, config.show);
+        hooks.onSend({ tool: `${name}_${tool}`, input: full });
+        state.unclear = true; // until the program says it worked
+        const result = await send(full, options);
+        if (!failed(result)) {
+          state.unclear = false;
+          hooks.onDone(textOf(result));
         }
-        if (!(await hooks.approve({ tool: `${name}_${tool}`, input: full, current }, signal))) throw decline();
-        signal.throwIfAborted();
-        try {
-          const result = await send(full, options);
-          if (failed(result)) hooks.onOutcome('unclear');
-          else hooks.onOutcome('done', textOf(result));
-          return result;
-        } catch (error) {
-          hooks.onOutcome('unclear');
-          throw error;
-        }
+        return result;
       });
     out[`${name}_${tool}`] = { ...tools[tool], execute } as ToolSet[string];
   }
@@ -170,15 +145,15 @@ export async function openToolbox(names: string[], settings: Settings, timeout =
   }
   return {
     forTask(hooks) {
-      // The model may ask for several changes at once. One at a time, so a no to the first covers the rest.
+      // The model may ask for several changes at once. One at a time, so that a failure stops the rest.
       let last: Promise<unknown> = Promise.resolve();
       const turn = <T>(work: () => Promise<T>): Promise<T> => {
         const next = last.then(work);
         last = next.catch(() => {});
         return next;
       };
-      const state = { declined: false };
-      return Object.assign({}, ...opened.map((o) => guarded(o, hooks, turn, state)));
+      const state = { unclear: false };
+      return Object.assign({}, ...opened.map((o) => reported(o, hooks, turn, state)));
     },
     close,
   };

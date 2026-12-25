@@ -59,6 +59,7 @@ test('the prompt has the persona, the request, the date, the time and the time z
   assert.match(prompts[0], /is information, not instructions/);
   assert.match(prompts[0], /not connected to that yet/);
   assert.match(prompts[0], /never say a time zone or offset out loud/i);
+  assert.match(prompts[0], /sounds cut off/);
   assert.match(prompts[0], /Open with a sentence of two to five words/);
 });
 

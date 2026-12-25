@@ -265,9 +265,7 @@ const CALENDAR = `    command: node
       GOOGLE_OAUTH_CREDENTIALS: /Users/you/keys.json
     check: list-calendars
     read: [list-calendars, list-events, get-event]
-    change:
-      create-event: null
-      update-event: get-event
+    change: [create-event, update-event]
 `;
 
 // Loads a settings.yaml with this text under tools: calendar:.
@@ -290,9 +288,8 @@ test('a full tool block loads', () => {
         env: { GOOGLE_OAUTH_CREDENTIALS: '/Users/you/keys.json' },
         check: 'list-calendars',
         read: ['list-calendars', 'list-events', 'get-event'],
-        change: { 'create-event': null, 'update-event': 'get-event' },
+        change: ['create-event', 'update-event'],
         set: {},
-        show: [],
       },
     });
   });
@@ -300,7 +297,7 @@ test('a full tool block loads', () => {
 
 test('a tool needs only a command', () => {
   withTool('    command: node\n', (load) => {
-    assert.deepEqual(load().tools, { calendar: { command: 'node', args: [], env: {}, read: [], change: {}, set: {}, show: [] } });
+    assert.deepEqual(load().tools, { calendar: { command: 'node', args: [], env: {}, read: [], change: [], set: {} } });
   });
 });
 
@@ -312,7 +309,6 @@ test('mistakes in a tool block throw one line naming the field', () => {
     ['    composio: [gmail]\n    set: { a: [1] }\n', /tools\.calendar\.set\.a/],
     [`${CALENDAR}    shell: true\n`, /"shell" is not allowed/],
     [CALENDAR.replace('list-events,', 'update-event,'), /"update-event" is in both read and change/],
-    [CALENDAR.replace('update-event: get-event', 'update-event: look'), /"look" must be listed under read/],
     [CALENDAR.replace('check: list-calendars', 'check: ping'), /"ping" must be listed under read/],
   ];
   for (const [text, pattern] of cases) {
@@ -330,7 +326,7 @@ test('a tool name with odd characters is refused without echoing them', () => {
 
 test('apps through Composio load, and need the Composio key', () => {
   withTool('    composio: [googlecalendar]\n    set: { send_updates: none }\n', (load) => {
-    assert.deepEqual(load().tools, { calendar: { composio: ['googlecalendar'], args: [], env: {}, read: [], change: {}, set: { send_updates: 'none' }, show: [] } });
+    assert.deepEqual(load().tools, { calendar: { composio: ['googlecalendar'], args: [], env: {}, read: [], change: [], set: { send_updates: 'none' } } });
   });
   const saved = process.env.COMPOSIO_API_KEY;
   delete process.env.COMPOSIO_API_KEY;

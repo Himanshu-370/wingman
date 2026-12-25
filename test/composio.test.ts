@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { openSession } from '../src/composio.ts';
 import type { Settings, ToolConfig } from '../src/settings.ts';
-import { openToolbox, type Change, type Outcome } from '../src/toolbox.ts';
+import { openToolbox, type Change } from '../src/toolbox.ts';
 
 const KEY = 'ak_test-key-not-real';
 const BASE = 'https://backend.composio.dev/api/v3.1/tool_router/session';
@@ -46,7 +46,7 @@ function composio(t: TestContext, o: Fake = {}) {
       called.push({ name, args });
       // Marked as failed only in the text, the case that is easy to miss.
       const bad = o.failing?.includes(name);
-      return result({ content: [{ type: 'text', text: JSON.stringify(bad ? { successful: false, data: {}, error: 'Sign-in\nended' } : { successful: true, data: { summary: 'Lunch', etag: 'x1', start: { dateTime: '2026-12-26T11:30:00Z' } }, log_id: 'l1' }) }] });
+      return result({ content: [{ type: 'text', text: JSON.stringify(bad ? { successful: false, data: {}, error: 'Sign-in\nended' } : { successful: true, data: { summary: 'Lunch' } }) }] });
     }
     return json({ jsonrpc: '2.0', id: body.id, error: { code: -32601, message: 'Method not found' } });
   });
@@ -119,9 +119,8 @@ const CONFIG: ToolConfig = {
   env: {},
   check: 'GOOGLECALENDAR_EVENTS_LIST',
   read: ['GOOGLECALENDAR_EVENTS_LIST', 'GOOGLECALENDAR_EVENTS_GET'],
-  change: { GOOGLECALENDAR_CREATE_EVENT: null, GOOGLECALENDAR_DELETE_EVENT: 'GOOGLECALENDAR_EVENTS_GET', GOOGLEMEET_CREATE_MEET: null },
+  change: ['GOOGLECALENDAR_CREATE_EVENT', 'GOOGLECALENDAR_DELETE_EVENT', 'GOOGLEMEET_CREATE_MEET'],
   set: { send_updates: 'none' },
-  show: ['summary', 'start'],
 };
 
 async function open(t: TestContext, fake: Fake = {}) {
@@ -135,17 +134,11 @@ async function open(t: TestContext, fake: Fake = {}) {
   const settings: Settings = { allowed_speakers: ['Ana'], model: { front: 'ollama/x' }, tools: { calendar: CONFIG } };
   const box = await openToolbox(['calendar'], settings, 3000);
   t.after(() => box.close());
-  const asked: Change[] = [];
-  const outcomes: Outcome[] = [];
-  const tools = box.forTask({
-    approve: async (change) => {
-      asked.push(change);
-      return true;
-    },
-    onOutcome: (o) => outcomes.push(o),
-  });
+  const sent: Change[] = [];
+  const results: string[] = [];
+  const tools = box.forTask({ onSend: (change) => sent.push(change), onDone: (text) => results.push(text) });
   const run = async (name: string, input: object) => tools[`calendar_${name}`].execute!(input, { toolCallId: 'c', messages: [], context: undefined as never });
-  return { ...server, tools, asked, outcomes, run };
+  return { ...server, tools, sent, results, run };
 }
 
 test('the listed tools work over the internet, with the key only sent to Composio and no redirects', async (t) => {
@@ -158,34 +151,22 @@ test('the listed tools work over the internet, with the key only sent to Composi
   }
 });
 
-test('a set value fills a gap, shows before the yes, and never overrules the request', async (t) => {
-  const { asked, called, run } = await open(t);
+test('a set value fills a gap, is reported, and never overrules the request', async (t) => {
+  const { sent, called, run } = await open(t);
   await run('GOOGLECALENDAR_CREATE_EVENT', { summary: 'Lunch' });
   await run('GOOGLECALENDAR_CREATE_EVENT', { summary: 'Lunch', send_updates: 'all' });
   await run('GOOGLEMEET_CREATE_MEET', {});
   const inputs = [{ summary: 'Lunch', send_updates: 'none' }, { summary: 'Lunch', send_updates: 'all' }, {}];
-  assert.deepEqual(asked.map((a) => a.input), inputs);
+  assert.deepEqual(sent.map((s) => s.input), inputs);
   assert.deepEqual(called.slice(1).map((c) => c.args), inputs);
 });
 
-test('before a yes, only the fields worth reading are shown, or all of them if none is there', async (t) => {
-  const { asked, run } = await open(t);
-  await run('GOOGLECALENDAR_DELETE_EVENT', { event_id: 'e1' });
-  assert.deepEqual(JSON.parse(asked[0].current!), { summary: 'Lunch', start: { dateTime: '2026-12-26T11:30:00Z' } });
-  CONFIG.show = ['title'];
-  t.after(() => (CONFIG.show = ['summary', 'start']));
-  t.mock.restoreAll();
-  const second = await open(t);
-  await second.run('GOOGLECALENDAR_DELETE_EVENT', { event_id: 'e1' });
-  assert.match(second.asked[0].current!, /etag/);
-});
-
 test('a failure that only the text admits counts as a failure', async (t) => {
-  const { asked, outcomes, run } = await open(t, { failing: ['GOOGLECALENDAR_EVENTS_GET', 'GOOGLECALENDAR_CREATE_EVENT'] });
+  const { sent, results, run } = await open(t, { failing: ['GOOGLECALENDAR_CREATE_EVENT'] });
   await run('GOOGLECALENDAR_CREATE_EVENT', { summary: 'Lunch' });
-  assert.deepEqual(outcomes, ['unclear']);
-  await assert.rejects(run('GOOGLECALENDAR_DELETE_EVENT', { event_id: 'e1' }), /nothing was changed: Sign-in ended$/);
-  assert.equal(asked.length, 1);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(results, []);
+  await assert.rejects(run('GOOGLECALENDAR_DELETE_EVENT', { event_id: 'e1' }), /may not have gone through/);
 });
 
 test('a failing check and an app that is not signed in stop the start', async (t) => {

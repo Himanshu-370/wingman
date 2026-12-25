@@ -11,10 +11,5 @@ tools: {}
 #     composio: [googlecalendar, googlemeet]   # needs COMPOSIO_API_KEY in keys.env
 #     check: GOOGLECALENDAR_LIST_CALENDARS     # called once at the start, to see that it works
 #     read: [GOOGLECALENDAR_LIST_CALENDARS, GOOGLECALENDAR_EVENTS_LIST, GOOGLECALENDAR_FIND_EVENT, GOOGLECALENDAR_EVENTS_GET]
-#     change:                                  # each needs your typed yes; the second name shows what is about to change
-#       GOOGLECALENDAR_CREATE_EVENT: null
-#       GOOGLECALENDAR_PATCH_EVENT: GOOGLECALENDAR_EVENTS_GET
-#       GOOGLECALENDAR_DELETE_EVENT: GOOGLECALENDAR_EVENTS_GET
-#       GOOGLEMEET_CREATE_MEET: null
+#     change: [GOOGLECALENDAR_CREATE_EVENT, GOOGLECALENDAR_PATCH_EVENT, GOOGLECALENDAR_DELETE_EVENT, GOOGLEMEET_CREATE_MEET]   # these run at once, without asking you
 #     set: { send_updates: none }              # no emails to guests, unless the request asks for them
-#     show: [summary, start, end, location, attendees, recurrence, description]   # what you see of an event before a yes

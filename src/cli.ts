@@ -5,7 +5,6 @@ import { createInterface, type Interface } from 'node:readline';
 import { parseArgs as parseFlags } from 'node:util';
 import { generateText } from 'ai';
 import { loadAgent } from './agent.ts';
-import { Approver } from './approve.ts';
 import { runTask } from './back.ts';
 import { reply } from './brain.ts';
 import { Conversation, type Meeting } from './conversation.ts';
@@ -119,20 +118,6 @@ async function main(): Promise<void> {
     }
   };
 
-  // While a yes is awaited, other lines wait too, so the question stays on screen.
-  const held: string[] = [];
-  const approver = new Approver({
-    print: (text) => {
-      console.log(text);
-      if (!approver.pending) for (const line of held.splice(0)) console.log(line);
-    },
-    interactive: !!process.stdin.isTTY,
-  });
-  const show = (line: string) => {
-    if (approver.pending) held.push(line);
-    else console.log(line);
-  };
-
   const delays: number[] = [];
   let heard = 0;
   const onLog = (type: string, data: object) => {
@@ -140,15 +125,15 @@ async function main(): Promise<void> {
     if (type === 'error') {
       const message = clean(String(entry.message ?? ''), 200);
       log(type, { ...entry, message });
-      show(`  problem: ${message}`);
+      console.log(`  problem: ${message}`);
       return;
     }
     log(type, data);
     if (type === 'first-sound') {
       delays.push(entry.afterCaptionMs as number);
-      show(`  reply started ${entry.afterCaptionMs} ms after the last caption`);
+      console.log(`  reply started ${entry.afterCaptionMs} ms after the last caption`);
     }
-    if (type === 'said') show(`${agent.name}: ${clean(String(entry.text))}`);
+    if (type === 'said') console.log(`${agent.name}: ${clean(String(entry.text))}`);
   };
 
   let meeting: Meeting | undefined;
@@ -160,7 +145,7 @@ async function main(): Promise<void> {
 
   const turns = new Turns((u) => {
     heard++;
-    show(`${clean(u.speaker) || '(no name)'}: ${clean(u.text)}`);
+    console.log(`${clean(u.speaker) || '(no name)'}: ${clean(u.text)}`);
     // Not awaited: the next caption must not wait for a reply to be spoken.
     conversation?.heard(u).catch((error) => onLog('error', { where: 'heard', message: detail(error) }));
   });
@@ -223,7 +208,6 @@ async function main(): Promise<void> {
   rl = createInterface({ input: process.stdin, output: process.stdout });
   rl.on('line', (line) => {
     if (line.trim() === 'q') stop();
-    else approver.line(line);
   });
   rl.on('SIGINT', stop);
   rl.on('error', () => {});
@@ -290,11 +274,10 @@ async function main(): Promise<void> {
     jobs = new Jobs({
       allowed: settings.allowed_speakers,
       toolbox,
-      approver,
       run: (tools, history, request, signal) =>
         runTask({ agent, resolved: resolvedBack, tools, history, request, now: new Date(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, signal }),
       announce: (text, signal) => talk.announce(text, signal),
-      print: (text) => show(`  ${clean(text)}`),
+      print: (text) => console.log(`  ${clean(text)}`),
       log: onLog,
     });
   }

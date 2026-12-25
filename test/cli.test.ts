@@ -176,7 +176,7 @@ function toolProject(o: { speakers?: string; back?: string; tools?: boolean; che
   const log = join(dir, 'log');
   mkdirSync(join(dir, 'agents'));
   writeFileSync(join(dir, 'agents', 'tars.md'), AGENT.replace('tools: []', 'tools: [calendar]'));
-  const tool = { command: process.execPath, args: [SERVER], env: { LOG: log }, check: o.check ?? 'sick', read: ['list', 'sick', 'get'], change: { set: 'get' } };
+  const tool = { command: process.execPath, args: [SERVER], env: { LOG: log }, check: o.check ?? 'sick', read: ['list', 'sick', 'get'], change: ['set'] };
   writeFileSync(
     join(dir, 'settings.yaml'),
     JSON.stringify({

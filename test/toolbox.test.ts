@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { Settings, ToolConfig } from '../src/settings.ts';
-import { openToolbox, type Change, type Outcome } from '../src/toolbox.ts';
+import { openToolbox, type Change } from '../src/toolbox.ts';
 
 const SERVER = fileURLToPath(new URL('./fixtures/tool-server.ts', import.meta.url));
 
@@ -19,9 +19,8 @@ function setup(t: TestContext, tool: Partial<ToolConfig> = {}) {
     command: process.execPath,
     args: [SERVER],
     read: ['list', 'get'],
-    change: { set: 'get', broken: null, hang: null },
+    change: ['set', 'broken', 'hang'],
     set: {},
-    show: [],
     ...tool,
     env: { LOG: file, ...tool.env },
   };
@@ -43,35 +42,28 @@ async function gone(pid: number): Promise<boolean> {
 }
 
 // Opens the toolbox and gives a way to run its tools as the back model would.
-async function open(t: TestContext, settings: Settings, answers: boolean[] = []) {
+async function open(t: TestContext, settings: Settings) {
   const box = await openToolbox(['calendar'], settings);
   t.after(() => box.close());
-  const asked: Change[] = [];
-  const outcomes: Outcome[] = [];
+  const sent: Change[] = [];
   const results: string[] = [];
-  const tools = box.forTask({
-    approve: async (change) => {
-      asked.push(change);
-      return answers.shift() ?? false;
-    },
-    onOutcome: (o, text) => {
-      outcomes.push(o);
-      if (text) results.push(text);
-    },
-  });
-  const run = async (name: string, input: object, abortSignal?: AbortSignal) =>
-    JSON.stringify(await tools[name].execute!(input, { toolCallId: 'c', messages: [], abortSignal, context: undefined as never }));
-  return { box, tools, asked, outcomes, results, run };
+  const task = () => {
+    const tools = box.forTask({ onSend: (change) => sent.push(change), onDone: (text) => results.push(text) });
+    const run = async (name: string, input: object, abortSignal?: AbortSignal) =>
+      JSON.stringify(await tools[name].execute!(input, { toolCallId: 'c', messages: [], abortSignal, context: undefined as never }));
+    return { tools, run };
+  };
+  return { box, sent, results, task, ...task() };
 }
 
 const messageOf = (promise: Promise<unknown>) => promise.then(() => assert.fail('it should have thrown'), (error: Error) => error.message);
 
-test('only listed tools are offered, and a read needs no yes', async (t) => {
+test('only listed tools are offered, and a read is not reported as a change', async (t) => {
   const { settings, calls } = setup(t);
-  const { tools, asked, run } = await open(t, settings);
+  const { tools, sent, run } = await open(t, settings);
   assert.deepEqual(Object.keys(tools).sort(), ['calendar_broken', 'calendar_get', 'calendar_hang', 'calendar_list', 'calendar_set']);
   assert.match(await run('calendar_list', {}), /one, two/);
-  assert.equal(asked.length, 0);
+  assert.equal(sent.length, 0);
   assert.deepEqual(calls().map((c) => c.call), ['list']);
 });
 
@@ -88,64 +80,49 @@ test('the program gets its own settings but no model key', async (t) => {
   assert.equal(entries()[0].key, undefined);
 });
 
-test('a change shows the current item and every field, defaults included, and then sends exactly that', async (t) => {
+test('a change is reported with every field, defaults included, and sends exactly that', async (t) => {
   const { settings, calls } = setup(t);
-  const { asked, outcomes, results, run } = await open(t, settings, [true]);
+  const { sent, results, run } = await open(t, settings);
   await run('calendar_set', { eventId: 'e1', title: 'Late lunch' });
-  assert.deepEqual(results, ['ok']);
   const input = { eventId: 'e1', title: 'Late lunch', sendUpdates: 'all' };
-  assert.equal(asked[0].tool, 'calendar_set');
-  assert.deepEqual(asked[0].input, input);
-  assert.match(asked[0].current!, /Event e1: Lunch/);
-  assert.deepEqual(calls(), [{ call: 'get', args: { eventId: 'e1' } }, { call: 'set', args: input }]);
-  assert.deepEqual(outcomes, ['done']);
+  assert.deepEqual(sent, [{ tool: 'calendar_set', input }]);
+  assert.deepEqual(calls(), [{ call: 'set', args: input }]);
+  assert.deepEqual(results, ['ok']);
 });
 
-test('a change without a yes is never sent, and later changes are declined without asking', async (t) => {
+test('after a change that fails, the same task changes nothing more, but the next task can', async (t) => {
   const { settings, calls } = setup(t);
-  const { asked, outcomes, run } = await open(t, settings, [false, true]);
-  await assert.rejects(run('calendar_set', { eventId: 'e1' }), /said no/);
-  await assert.rejects(run('calendar_broken', {}), /said no/);
-  assert.equal(asked.length, 1);
-  assert.deepEqual(outcomes, ['declined', 'declined']);
-  assert.deepEqual(calls().map((c) => c.call), ['get']);
+  const { sent, results, run, task } = await open(t, settings);
+  const both = await Promise.allSettled([run('calendar_broken', { eventId: 'e1' }), run('calendar_set', { eventId: 'e1' })]);
+  assert.match(String((both[1] as PromiseRejectedResult).reason), /may not have gone through/);
+  await assert.rejects(run('calendar_broken', { eventId: 'e1' }), /may not have gone through/);
+  await run('calendar_list', {}); // reading is still fine
+  assert.deepEqual(calls().map((c) => c.call), ['broken', 'list']);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(results, []);
+  await task().run('calendar_set', { eventId: 'e1' });
+  assert.deepEqual(results, ['ok']);
 });
 
-test('two changes at once are asked one at a time, and a no to the first covers both', async (t) => {
-  const { settings } = setup(t);
-  const { asked, run } = await open(t, settings, [false, true]);
-  await Promise.allSettled([run('calendar_set', { eventId: 'e1' }), run('calendar_set', { eventId: 'e2' })]);
-  assert.equal(asked.length, 1);
-});
-
-test('if the current item cannot be read, nothing is asked or changed', async (t) => {
+test('a change that is cut off is sent once and never counts as done', async (t) => {
   const { settings, calls } = setup(t);
-  const { asked, outcomes, run } = await open(t, settings, [true]);
-  await assert.rejects(run('calendar_set', { eventId: 'gone' }), /nothing was changed/);
-  assert.equal(asked.length, 0);
-  assert.deepEqual(outcomes, []);
-  assert.deepEqual(calls().map((c) => c.call), ['get']);
-});
-
-test('a change that fails or is cut off is unclear, and is sent once', async (t) => {
-  const { settings, calls } = setup(t);
-  const { outcomes, run } = await open(t, settings, [true, true]);
-  await run('calendar_broken', { eventId: 'e1' });
+  const { sent, results, run } = await open(t, settings);
   const controller = new AbortController();
   const hanging = run('calendar_hang', { eventId: 'e1' }, controller.signal);
-  while (calls().length < 2) await new Promise((resolve) => setTimeout(resolve, 10));
+  while (calls().length < 1) await new Promise((resolve) => setTimeout(resolve, 10));
   controller.abort();
   await assert.rejects(hanging);
-  assert.deepEqual(outcomes, ['unclear', 'unclear']);
-  assert.deepEqual(calls().map((c) => c.call), ['broken', 'hang']);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(results, []);
+  assert.deepEqual(calls().map((c) => c.call), ['hang']);
 });
 
-test('an abort before the yes sends nothing', async (t) => {
+test('an abort before a change sends nothing', async (t) => {
   const { settings, calls } = setup(t);
-  const { outcomes, run } = await open(t, settings, [true]);
+  const { sent, run } = await open(t, settings);
   await assert.rejects(run('calendar_broken', {}, AbortSignal.abort()));
   assert.deepEqual(calls(), []);
-  assert.deepEqual(outcomes, []);
+  assert.deepEqual(sent, []);
 });
 
 test('setup mistakes give one line and leave no program behind', async (t) => {

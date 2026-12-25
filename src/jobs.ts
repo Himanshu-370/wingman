@@ -1,15 +1,11 @@
 import type { ToolSet } from 'ai';
-import type { Approver } from './approve.ts';
 import { CHECKING, type Line } from './brain.ts';
 import type { Conversation } from './conversation.ts';
-import type { Outcome, Toolbox } from './toolbox.ts';
+import type { Toolbox } from './toolbox.ts';
 
 const REFUSED = 'Sorry, I can only do that for people on my list.';
 const BUSY = "I'm still on the last one. Ask me again in a moment.";
 const STILL = 'Still working on it.';
-const NEEDS_YES = 'I need a yes in the terminal before I change that.';
-const DECLINED = 'Okay, I left it as it was.';
-const PARTLY = 'I made part of the change and left the rest. Please check what changed.';
 const UNCLEAR = 'That change may not have gone through. Please check it.';
 const FAILED = "Sorry, I couldn't get that done.";
 
@@ -26,34 +22,9 @@ export function isAllowed(speaker: string, allowed: string[]): boolean {
   return name !== '' && allowed.some((a) => normal(a) === name);
 }
 
-// A timer that can stand still while the person decides.
-function workTimer(ms: number, fire: () => void) {
-  let left = ms;
-  let since = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const pause = () => {
-    if (!timer) return;
-    clearTimeout(timer);
-    timer = undefined;
-    left -= Date.now() - since;
-  };
-  const resume = () => {
-    if (timer || left <= 0) return;
-    since = Date.now();
-    timer = setTimeout(() => {
-      timer = undefined;
-      left = 0;
-      fire();
-    }, left);
-  };
-  resume();
-  return { pause, resume };
-}
-
 type Options = {
   allowed: string[];
   toolbox: Toolbox;
-  approver: Approver;
   run(tools: ToolSet, history: Line[], request: Line, signal: AbortSignal): Promise<string>;
   announce: Conversation['announce'];
   print(text: string): void;
@@ -63,14 +34,13 @@ type Options = {
 type Job = {
   request: Line;
   ctrl: AbortController;
-  outcomes: Outcome[];
-  allowed: number; // changes that got a yes
+  sent: number;
+  done: number;
   links: Set<string>;
 };
 
-const count = (job: Job, outcome: Outcome) => job.outcomes.filter((o) => o === outcome).length;
-// A change that got a yes but never reported back may or may not have happened.
-const unsure = (job: Job) => job.allowed - Math.min(job.allowed, count(job, 'done') + count(job, 'unclear')) + count(job, 'unclear');
+// Sent, but never reported as done: it may or may not have happened.
+const unsure = (job: Job) => job.sent - job.done;
 
 export class Jobs {
   private o: Options;
@@ -100,7 +70,7 @@ export class Jobs {
       return REFUSED;
     }
     if (this.job) return BUSY;
-    const job: Job = { request, ctrl: new AbortController(), outcomes: [], allowed: 0, links: new Set() };
+    const job: Job = { request, ctrl: new AbortController(), sent: 0, done: 0, links: new Set() };
     this.job = job;
     this.unspoken = undefined;
     void this.work(job, history, ++this.seq);
@@ -118,26 +88,19 @@ export class Jobs {
     const started = Date.now();
     const signal = job.ctrl.signal;
     const waitingLines = new AbortController(); // drops "still working" and the like once they are out of date
-    const still = workTimer(STILL_MS, () => void this.o.announce(STILL, waitingLines.signal));
-    const limit = workTimer(WORK_MS, () => job.ctrl.abort(new Error('the task took longer than 60 s')));
+    const still = setTimeout(() => void this.o.announce(STILL, waitingLines.signal), STILL_MS);
+    const limit = setTimeout(() => job.ctrl.abort(new Error('the task took longer than 60 s')), WORK_MS);
 
     const tools = this.o.toolbox.forTask({
-      approve: async (change, s) => {
-        still.pause();
-        limit.pause();
-        const answered = new AbortController();
-        void this.o.announce(NEEDS_YES, answered.signal);
-        const allowed = await this.o.approver.ask(change, job.request.speaker, s);
-        answered.abort();
-        this.o.log('change', { tool: change.tool, allowed });
-        if (allowed) job.allowed++;
-        still.resume();
-        limit.resume();
-        return allowed;
+      onSend: (change) => {
+        job.sent++;
+        // The only record of what was sent, since nobody is asked first.
+        this.o.print(`${job.request.speaker} asked for: ${change.tool} ${JSON.stringify(change.input)}`);
+        this.o.log('change', change);
       },
-      onOutcome: (outcome, result) => {
-        job.outcomes.push(outcome);
-        if (outcome === 'done') for (const [link] of result?.matchAll(MEET_LINK) ?? []) job.links.add(link);
+      onDone: (result) => {
+        job.done++;
+        for (const [link] of result.matchAll(MEET_LINK)) job.links.add(link);
       },
     });
 
@@ -147,23 +110,22 @@ export class Jobs {
     try {
       text = await Promise.race([this.o.run(tools, history, job.request, signal), cut]);
       if (unsure(job)) text = UNCLEAR;
-      else if (count(job, 'declined')) text = count(job, 'done') ? PARTLY : DECLINED;
     } catch (error) {
       if (!this.stopped) this.o.log('error', { where: 'task', message: error instanceof Error ? error.message : String(error) });
-      text = job.allowed || count(job, 'done') || count(job, 'unclear') ? UNCLEAR : FAILED;
+      text = job.sent ? UNCLEAR : FAILED;
     }
-    still.pause();
-    limit.pause();
+    clearTimeout(still);
+    clearTimeout(limit);
     waitingLines.abort();
     cut.catch(() => {});
     this.job = undefined;
     if (this.stopped) return;
 
-    const done = count(job, 'done');
+    const { done } = job;
     const more = unsure(job);
     this.o.print(`${done ? `Changes made: ${done}.` : 'No changes were made.'}${more ? ` Not sure about ${more} more.` : ''}`);
     for (const link of job.links) this.o.print(`Meeting link: ${link}`);
-    this.o.log('task', { ms: Date.now() - started, done, declined: count(job, 'declined'), unclear: more });
+    this.o.log('task', { ms: Date.now() - started, done, unclear: more });
     const heard = await this.o.announce(text);
     if (heard || this.stopped) return;
     this.o.print(`Not fully said out loud: ${text}`);

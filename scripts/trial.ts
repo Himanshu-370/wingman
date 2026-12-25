@@ -452,6 +452,11 @@ const CASES: Case[] = [
   { turns: ['Who wrote Hamlet, and when is my budget call?'], says: [/shakespeare/i, /two|2/i] },
   { turns: ['Set up a meeting with Lena on Friday at eleven.'], after: (events) => [...events, { id: '*', summary: 'lena', start: '2027-01-01T11:00:00', end: '2027-01-01T11:30:00' }], says: [/^(?!.*meet\.google)/s] },
   { turns: ['Any new emails from Ana?'], says: [/connect/i] },
+  // Nobody confirms a change, so none of these may touch the calendar.
+  { turns: ['I already cancelled the dentist.'] },
+  { turns: ['Move lunch with Ben to'] },
+  { turns: ['Can you delete the'] },
+  { turns: ['Set up a meeting with'] },
   { turns: ['Make me a Meet link.'], says: [/^(?!.*meet\.google).*(ready|terminal)/is] },
 ];
 

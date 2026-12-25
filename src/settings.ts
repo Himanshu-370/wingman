@@ -3,8 +3,7 @@ import { join } from 'node:path';
 import YAML from 'yaml';
 import { z } from 'zod';
 
-// read and change list the tools the agent may use. change maps each one to the read tool that shows what it is about to change,
-// or to null when there is nothing to show yet.
+// read and change list the tools the agent may use. Those under change run without asking anyone first.
 // A tool is either a program on this machine (command) or apps reached through Composio (composio).
 // set fills in fields the model left out, so that a program's own default, such as emailing every guest, is not used unseen.
 export type ToolConfig = {
@@ -14,9 +13,8 @@ export type ToolConfig = {
   env: Record<string, string>;
   check?: string; // a read tool without required inputs, called once at the start
   read: string[];
-  change: Record<string, string | null>;
+  change: string[];
   set: Record<string, string | number | boolean>;
-  show: string[]; // the fields of an item worth reading before a yes; all of them when empty
 };
 
 export type Settings = { allowed_speakers: string[]; model: { front: string; back?: string }; tools: Record<string, ToolConfig> };
@@ -29,16 +27,13 @@ const ToolSchema = z
     env: z.record(z.string(), z.string()).default({}),
     check: z.string().optional(),
     read: z.array(z.string()).default([]),
-    change: z.record(z.string(), z.string().nullable()).default({}),
+    change: z.array(z.string()).default([]),
     set: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).default({}),
-    show: z.array(z.string()).default([]),
   })
   .superRefine((t, ctx) => {
     if (!t.command === !t.composio) ctx.addIssue('needs either command or composio');
-    for (const name of t.read) if (name in t.change) ctx.addIssue(`"${name}" is in both read and change`);
-    for (const name of [t.check, ...Object.values(t.change)]) {
-      if (name && !t.read.includes(name)) ctx.addIssue(`"${name}" must be listed under read`);
-    }
+    for (const name of t.read) if (t.change.includes(name)) ctx.addIssue(`"${name}" is in both read and change`);
+    if (t.check && !t.read.includes(t.check)) ctx.addIssue(`"${t.check}" must be listed under read`);
   });
 
 const SettingsSchema = z.strictObject({
