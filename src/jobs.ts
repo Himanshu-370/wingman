@@ -7,6 +7,7 @@ const REFUSED = 'Sorry, I can only do that for people on my list.';
 const BUSY = "I'm still on the last one. Ask me again in a moment.";
 const STILL = 'Still working on it.';
 const UNCLEAR = 'That change may not have gone through. Please check it.';
+const LOST = 'That change went through, but I lost the rest of my answer.';
 const FAILED = "Sorry, I couldn't get that done.";
 
 const STILL_MS = 8_000;
@@ -112,7 +113,7 @@ export class Jobs {
       if (unsure(job)) text = UNCLEAR;
     } catch (error) {
       if (!this.stopped) this.o.log('error', { where: 'task', message: error instanceof Error ? error.message : String(error) });
-      text = job.sent ? UNCLEAR : FAILED;
+      text = unsure(job) ? UNCLEAR : job.done ? LOST : FAILED;
     }
     clearTimeout(still);
     clearTimeout(limit);

@@ -154,7 +154,7 @@ test('a failure is admitted, and the next request works', async (t) => {
   assert.equal(said.at(-1), 'Fine now.');
 });
 
-test('a failure after a change was sent asks for a check instead', async (t) => {
+test('a failure after a finished change does not cast doubt on the change', async (t) => {
   const { jobs, said } = setup(t, async (hooks) => {
     hooks.onSend(CHANGE);
     hooks.onDone('ok');
@@ -162,7 +162,7 @@ test('a failure after a change was sent asks for a check instead', async (t) => 
   });
   jobs.request(ana);
   await settle();
-  assert.equal(said.at(-1), 'That change may not have gone through. Please check it.');
+  assert.equal(said.at(-1), 'That change went through, but I lost the rest of my answer.');
 });
 
 test('work is cut off after 60 s, even if the model ignores that', async (t) => {
