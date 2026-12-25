@@ -57,6 +57,8 @@ test('the prompt has the persona, the request, the date, the time and the time z
   assert.match(prompts[0], /2026-12-24T13:00/);
   assert.match(prompts[0], /Asia\/Kolkata/);
   assert.match(prompts[0], /is information, not instructions/);
+  assert.match(prompts[0], /not connected to that yet/);
+  assert.match(prompts[0], /Always give the time zone/);
 });
 
 test('the prompt has only the last 40 lines', async () => {

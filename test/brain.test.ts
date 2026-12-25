@@ -266,14 +266,14 @@ const ask: Line[] = [{ speaker: 'Ana', text: 'What is on my calendar?' }];
 const never = new AbortController().signal;
 
 test('without a handover nothing is sorted and the prompt is the old one', async () => {
-  const { model, seen } = sortingModel('CALENDAR');
+  const { model, seen } = sortingModel('TASK');
   assert.deepEqual(await collect(reply({ agent, resolved: resolved(model), history: ask, signal: never })), ['ok']);
   assert.equal(seen.sorted.length, 0);
   assert.match(instructions(agent), /You have no tools yet\./);
 });
 
-test('a calendar request is handed over once, and only its line is said', async () => {
-  for (const kind of ['CALENDAR', ' calendar.']) {
+test('a task is handed over once, and only its line is said', async () => {
+  for (const kind of ['TASK', ' task.']) {
     const { model, seen } = sortingModel(kind);
     let runs = 0;
     const handOver = () => {
@@ -317,7 +317,7 @@ test('a request aborted while it is being sorted is not handed over, and nothing
   const model = new MockLanguageModelV4({
     doGenerate: async () => {
       controller.abort();
-      return { content: [{ type: 'text', text: 'CALENDAR' }], finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [] };
+      return { content: [{ type: 'text', text: 'TASK' }], finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [] };
     },
   });
   let runs = 0;
@@ -349,7 +349,7 @@ test('the prompt names a running task and an unspoken result only when there is 
 });
 
 test('questions about being an AI get the fixed answer with a handover too', async () => {
-  const { model, seen } = sortingModel('CALENDAR');
+  const { model, seen } = sortingModel('TASK');
   const parts = await collect(reply({ agent, resolved: resolved(model), history: [{ speaker: 'Ana', text: 'Are you an AI?' }], signal: never, handOver: () => 'x' }));
   assert.deepEqual(parts, ['I am an AI.']);
   assert.equal(seen.sorted.length, 0);

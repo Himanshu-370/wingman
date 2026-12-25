@@ -136,9 +136,9 @@ test('a change asks for a typed yes, names who asked, and does not say it is sti
 test('what is said at the end follows what really happened, not what the model wrote', async (t) => {
   const cases: [Outcome[], string, RegExp][] = [
     [['declined'], 'Okay, I left it as it was.', /No changes were made\./],
-    [['done', 'declined'], 'I made part of the change and left the rest. Please check your calendar.', /Changes made: 1\./],
-    [['unclear'], 'That change may not have gone through. Please check your calendar.', /No changes were made\. Not sure about 1 more\./],
-    [['done', 'unclear'], 'That change may not have gone through. Please check your calendar.', /Changes made: 1\. Not sure about 1 more\./],
+    [['done', 'declined'], 'I made part of the change and left the rest. Please check what changed.', /Changes made: 1\./],
+    [['unclear'], 'That change may not have gone through. Please check it.', /No changes were made\. Not sure about 1 more\./],
+    [['done', 'unclear'], 'That change may not have gone through. Please check it.', /Changes made: 1\. Not sure about 1 more\./],
     [['done', 'done'], 'All moved!', /Changes made: 2\./],
   ];
   for (const [outcomes, line, terminal] of cases) {
@@ -176,7 +176,7 @@ test('a failure after a change was sent asks for a check instead', async (t) => 
   });
   jobs.request(ana);
   await settle();
-  assert.equal(said.at(-1), 'That change may not have gone through. Please check your calendar.');
+  assert.equal(said.at(-1), 'That change may not have gone through. Please check it.');
 });
 
 test('work is cut off after 60 s, even if the model ignores that', async (t) => {
@@ -205,7 +205,7 @@ test('a change still being sent when time runs out is unclear', async (t) => {
   await settle();
   t.mock.timers.tick(60_000);
   await settle();
-  assert.equal(said.at(-1), 'That change may not have gone through. Please check your calendar.');
+  assert.equal(said.at(-1), 'That change may not have gone through. Please check it.');
   assert.match(output(), /Not sure about 1 more\./);
 });
 
@@ -301,5 +301,18 @@ test('stop while a change is being sent says so in the terminal', async (t) => {
   approver.line('yes');
   await settle();
   jobs.stop();
-  assert.match(output(), /That change may not have gone through\. Please check your calendar\./);
+  assert.match(output(), /That change may not have gone through\. Please check it\./);
+});
+
+test('a meeting link from a finished change is shown in the terminal once, and not in the log', async (t) => {
+  const { jobs, output, logs } = setup(t, async (hooks) => {
+    hooks.onOutcome('done', '{"hangoutLink":"https://meet.google.com/abc-defg-hij","entry":"https://meet.google.com/abc-defg-hij"}');
+    hooks.onOutcome('unclear', 'https://meet.google.com/zzz-zzzz-zzz');
+    return 'The meeting is set.';
+  });
+  jobs.request(ana);
+  await settle();
+  assert.equal(output().match(/Meeting link: https:\/\/meet\.google\.com\/abc-defg-hij/g)?.length, 1);
+  assert.doesNotMatch(output(), /zzz/);
+  assert.doesNotMatch(logs.join('\n'), /meet\.google/);
 });

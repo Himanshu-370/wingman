@@ -7,7 +7,7 @@ export type Change = { tool: string; input: unknown; current?: string };
 // unclear: it was sent, but nobody can say whether it happened.
 export type Outcome = 'done' | 'declined' | 'unclear';
 
-type TaskHooks = { approve(c: Change, signal: AbortSignal): Promise<boolean>; onOutcome(o: Outcome): void };
+type TaskHooks = { approve(c: Change, signal: AbortSignal): Promise<boolean>; onOutcome(o: Outcome, result?: string): void };
 
 export interface Toolbox {
   forTask(o: TaskHooks): ToolSet;
@@ -103,7 +103,8 @@ function guarded({ name, config, client, definitions, tools }: Opened, hooks: Ta
         signal.throwIfAborted();
         try {
           const result = await send(full, options);
-          hooks.onOutcome(failed(result) ? 'unclear' : 'done');
+          if (failed(result)) hooks.onOutcome('unclear');
+          else hooks.onOutcome('done', textOf(result));
           return result;
         } catch (error) {
           hooks.onOutcome('unclear');

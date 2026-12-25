@@ -9,12 +9,15 @@ const BUSY = "I'm still on the last one. Ask me again in a moment.";
 const STILL = 'Still working on it.';
 const NEEDS_YES = 'I need a yes in the terminal before I change that.';
 const DECLINED = 'Okay, I left it as it was.';
-const PARTLY = 'I made part of the change and left the rest. Please check your calendar.';
-const UNCLEAR = 'That change may not have gone through. Please check your calendar.';
+const PARTLY = 'I made part of the change and left the rest. Please check what changed.';
+const UNCLEAR = 'That change may not have gone through. Please check it.';
 const FAILED = "Sorry, I couldn't get that done.";
 
 const STILL_MS = 8_000;
 const WORK_MS = 60_000;
+
+// Nobody can click a link they hear, so it goes to the terminal.
+const MEET_LINK = /https:\/\/meet\.google\.com\/[a-z0-9-]+/g;
 
 const normal = (name: string) => name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 
@@ -62,6 +65,7 @@ type Job = {
   ctrl: AbortController;
   outcomes: Outcome[];
   allowed: number; // changes that got a yes
+  links: Set<string>;
 };
 
 const count = (job: Job, outcome: Outcome) => job.outcomes.filter((o) => o === outcome).length;
@@ -96,7 +100,7 @@ export class Jobs {
       return REFUSED;
     }
     if (this.job) return BUSY;
-    const job: Job = { request, ctrl: new AbortController(), outcomes: [], allowed: 0 };
+    const job: Job = { request, ctrl: new AbortController(), outcomes: [], allowed: 0, links: new Set() };
     this.job = job;
     this.unspoken = undefined;
     void this.work(job, history, ++this.seq);
@@ -131,7 +135,10 @@ export class Jobs {
         limit.resume();
         return allowed;
       },
-      onOutcome: (outcome) => job.outcomes.push(outcome),
+      onOutcome: (outcome, result) => {
+        job.outcomes.push(outcome);
+        if (outcome === 'done') for (const [link] of result?.matchAll(MEET_LINK) ?? []) job.links.add(link);
+      },
     });
 
     let text: string;
@@ -155,6 +162,7 @@ export class Jobs {
     const done = count(job, 'done');
     const more = unsure(job);
     this.o.print(`${done ? `Changes made: ${done}.` : 'No changes were made.'}${more ? ` Not sure about ${more} more.` : ''}`);
+    for (const link of job.links) this.o.print(`Meeting link: ${link}`);
     this.o.log('task', { ms: Date.now() - started, done, declined: count(job, 'declined'), unclear: more });
     const heard = await this.o.announce(text);
     if (heard || this.stopped) return;

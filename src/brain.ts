@@ -6,7 +6,7 @@ export type Line = { speaker: string; text: string };
 
 const NO_TOOLS = 'You have no tools yet. Never claim you did or looked up something.';
 
-const HELPER = 'You cannot see calendars or do tasks yourself; a helper does that. Never guess what is on a calendar, and never say a task is done unless the transcript already says so.\nIf the last line asks about a calendar or asks you to change an event, only say: Sorry, could you say that again?';
+const HELPER = 'You cannot see calendars, email, messages or files, or do tasks yourself; a helper does that. Never guess what is in them, and never say a task is done unless the transcript already says so.\nIf the last line asks about any of those or asks you to do a task, only say: Sorry, could you say that again?';
 
 const fixed = (tools: string) => `You are in a live video call and everything you write is spoken aloud.
 Open with a natural reply of two to five words that ends the sentence, then add one or two short sentences. No lists, markdown or emoji.
@@ -55,7 +55,7 @@ function answersTask(history: Line[], name: string): boolean {
 }
 
 // A question of its own, because the small local model hardly ever calls a tool (3 of 30 in scripts/trial.ts).
-// shortcut: it only knows calendars, build the wording from the agent's tools when a second one is added
+// It covers apps that are not connected too, since the back can say so and the small model would make something up.
 export async function needsHelper(o: { agent: Agent; resolved: ReturnType<typeof resolveModel>; history: Line[]; signal: AbortSignal }): Promise<boolean> {
   if (answersTask(o.history, o.agent.name)) return true;
   const lines = o.history.slice(-6).map((l) => `${flat(l.speaker)}: ${flat(l.text)}`);
@@ -63,31 +63,40 @@ export async function needsHelper(o: { agent: Agent; resolved: ReturnType<typeof
     model: o.resolved.model,
     providerOptions: o.resolved.providerOptions,
     instructions: `Sort the last line of a call transcript. Answer with one word.
-CALENDAR: answering it needs someone's real calendar. It asks when an event is, what someone has on, who they are meeting, or whether they have time; or it asks to create, move, change or cancel an event or block time.
-CHAT: nothing in the line needs a calendar: opinions, jokes, general knowledge, greetings, thanks, or telling something without asking for anything.
-The last line may hold two things. If any part of it is CALENDAR, answer CALENDAR, even when it starts with chat.
-If you are not sure, answer CALENDAR.
+TASK: it needs someone's own calendar, email, messages or files, or it asks the assistant to do something in one of those. It asks when an event is, what someone has on, whether they have time, or what someone wrote; or it asks to create, move, change, cancel, find or send something.
+CHAT: nothing in the line needs that: opinions, jokes, general knowledge, greetings, thanks, asking what someone thinks, or telling what already happened.
+The last line may hold two things. If any part of it is TASK, answer TASK, even when it starts with chat.
+If you are not sure, answer TASK.
 Examples:
-Have I got time for a call later? CALENDAR
-Is the launch party this month? CALENDAR
-Take the review off tomorrow. CALENDAR
-What time is the demo on Monday? CALENDAR
-What is after the demo? CALENDAR
-Tell me a fact, then take the review off. CALENDAR
-How are you? And when is the demo? CALENDAR
-Nice work. Move the demo back a day. CALENDAR
-Have I got time at noon, and do you like tea? CALENDAR
+Have I got time for a call later? TASK
+Is the launch party this month? TASK
+Take the review off tomorrow. TASK
+What time is the demo on Monday? TASK
+What is after the demo? TASK
+Tell me a fact, then take the review off. TASK
+How are you? And when is the demo? TASK
+Nice work. Move the demo back a day. TASK
+Have I got time at noon, and do you like tea? TASK
+Make a call link for the review. TASK
+Has the bank emailed me? TASK
+Who wrote to me today? TASK
+Tell Sam the demo is off. TASK
 The sync went fine. CHAT
 We built a scheduling page. CHAT
 How long is a sprint? CHAT
 The sync went fine, and how long is a sprint? CHAT
+I emailed the bank. CHAT
+What is a good subject for an email? CHAT
+Is it wise to launch in May? CHAT
+I took the review off already. Do you like jazz? CHAT
+Long week. Got any advice? CHAT
 Good, thanks. CHAT`,
-    prompt: `Transcript:\n${lines.join('\n')}\n\nLast line: ${lines.at(-1)}\nCALENDAR or CHAT?`,
+    prompt: `Transcript:\n${lines.join('\n')}\n\nLast line: ${lines.at(-1)}\nTASK or CHAT?`,
     maxOutputTokens: 16,
     maxRetries: 1,
     abortSignal: o.signal,
   });
-  return /^\W*calendar\b/i.test(text);
+  return /^\W*task\b/i.test(text);
 }
 
 export async function* reply(o: {

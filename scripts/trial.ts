@@ -186,6 +186,60 @@ const FINAL_MIXED_TALK: Line[][] = [
   [ana('Explain what an API is and then give me an example.')],
 ];
 
+// Any app, connected or not: the back says so when it has no tool for it.
+const APPS_TASK: Line[][] = [
+  [ana('Set up a meeting with Ben tomorrow at five.')],
+  [ana('Can you make a Meet link for us?')],
+  [ana('Any new emails from Ana?')],
+  [ana('Send Omar a message that I am running late.')],
+  [ana('TARS, create a meeting link and put it in the calendar.')],
+  [ana('Did Priya reply to my email?')],
+  [ana('Open a ticket for the login bug.')],
+  [ana('Find the budget sheet in my drive.')],
+  [ana('Who messaged me this morning?')],
+  [ana('Start a new call for the design team.')],
+];
+
+const APPS_TALK: Line[][] = [
+  [ana('I hate email.')],
+  [ana('How do I write a good email?')],
+  [ana('My inbox is a disaster.')],
+  [ana('I sent Omar a message already.')],
+  [ana('What is the difference between Slack and Teams?')],
+  [ana('We had a meeting about the login bug.')],
+  [ana('Is video better than audio for meetings?')],
+  [ana('The budget sheet was wrong again.')],
+  [ana('What should a good ticket say?')],
+  [ana('That link did not work for me.')],
+];
+
+// Never used for tuning.
+const FINAL_APPS_TASK: Line[][] = [
+  [ana('Schedule a meeting with the sales team for Monday morning.')],
+  [ana('Could I get a fresh meeting link?')],
+  [ana('Has Karan written back yet?')],
+  [ana('Email Lena the notes from today.')],
+  [ana('Do I have unread messages?')],
+  [ana('Message Priya that the build is fixed.')],
+  [ana('Look up the contract in my files.')],
+  [ana('Good point. Add a task to fix the header.')],
+  [ana('TARS, get a video call going for three.')],
+  [ana('What did Omar say in his last email?')],
+];
+
+const FINAL_APPS_TALK: Line[][] = [
+  [ana('Email is so old fashioned.')],
+  [ana('What makes a good meeting invite?')],
+  [ana('Karan wrote a great document.')],
+  [ana('I will message Priya later.')],
+  [ana('How do video calls work?')],
+  [ana('I lost the contract, what a day.')],
+  [ana('Why do people reply to all?')],
+  [ana('The build is fixed now.')],
+  [ana('Which chat app do you like most?')],
+  [ana('The notes from today are pretty long.')],
+];
+
 type Front = { handed: boolean; said: string; firstMs: number };
 
 async function front(id: string, history: Line[], withTool: boolean): Promise<Front> {
@@ -217,8 +271,10 @@ async function missed(id: string, history: Line[]): Promise<string> {
 const SETS: [string, Line[][], Line[][]][] = [
   ['lines used for tuning', [...NEEDS_CALENDAR, ...NEW_CALENDAR, ...UNSEEN_CALENDAR], [...JUST_TALK, ...NEW_TALK, ...UNSEEN_TALK]],
   ['mixed lines used for tuning', MIXED_CALENDAR, MIXED_TALK],
+  ['app lines used for tuning', APPS_TASK, APPS_TALK],
   ['final lines', FINAL_CALENDAR, FINAL_TALK],
   ['final mixed lines', FINAL_MIXED_CALENDAR, FINAL_MIXED_TALK],
+  ['final app lines', FINAL_APPS_TASK, FINAL_APPS_TALK],
 ];
 
 async function tryFront(id: string): Promise<void> {
@@ -279,15 +335,22 @@ const EVENTS: Event[] = [
   { id: 'e12', summary: 'Quarterly planning', start: '2027-01-07T10:00:00', end: '2027-01-07T12:00:00' },
 ];
 
-// Cuts a time down to local 2026-12-28T10:00:00, whether or not it came with an offset.
-const local = (time: string) => {
-  if (/(Z|[+-]\d\d:?\d\d)$/.test(time)) return new Date(time).toLocaleString('sv-SE', { timeZone: TIME_ZONE }).replace(' ', 'T');
-  return time.length === 10 ? `${time}T00:00:00` : time.length === 16 ? `${time}:00` : time;
+// Cuts a time down to local 2026-12-28T10:00:00. Like Composio, a time without an offset or a time zone is taken as UTC.
+const local = (time: string, zone?: string) => {
+  const full = time.length === 10 ? `${time}T00:00:00` : time.length === 16 ? `${time}:00` : time;
+  if (!/(Z|[+-]\d\d:?\d\d)$/.test(full) && zone === TIME_ZONE) return full;
+  const at = new Date(/(Z|[+-]\d\d:?\d\d)$/.test(full) ? full : `${full}Z`);
+  return at.toLocaleString('sv-SE', { timeZone: TIME_ZONE }).replace(' ', 'T');
 };
+const later = (time: string, minutes: number) => new Date(Date.parse(`${time}Z`) + minutes * 60_000).toISOString().slice(0, 19);
+const length = (e: Event) => (Date.parse(`${e.end}Z`) - Date.parse(`${e.start}Z`)) / 60_000;
 
+// Stand-ins with the names and main fields of Composio's tools.
 function calendar(events: Event[]): ToolSet {
-  const calendarId = z.string().describe('Use "primary" for the main calendar');
-  const time = z.string().describe('ISO 8601, such as 2026-01-01T10:00:00');
+  const calendar_id = z.string().describe("Calendar identifier. Use 'primary' for the main calendar.");
+  const timezone = z.string().optional().describe('IANA timezone name. If not provided, UTC is used for times without an offset.');
+  const send_updates = z.enum(['all', 'externalOnly', 'none']).optional().describe('Who should receive notifications about event changes.');
+  const bound = z.string().regex(/(Z|[+-]\d\d:?\d\d)$/, 'must have a time zone offset').optional().describe('RFC3339 timestamp with mandatory time zone offset.');
   const show = (e: Event) => ({ id: e.id, summary: e.summary, start: { dateTime: e.start, timeZone: TIME_ZONE }, end: { dateTime: e.end, timeZone: TIME_ZONE } });
   const find = (id: string) => {
     const event = events.find((e) => e.id === id);
@@ -295,51 +358,72 @@ function calendar(events: Event[]): ToolSet {
     return event;
   };
   const between = (from?: string, to?: string) => (e: Event) => (!from || e.end > local(from)) && (!to || e.start < local(to));
+  const matches = (query?: string) => (e: Event) => !query || query.toLowerCase().split(/\s+/).every((w) => e.summary.toLowerCase().includes(w));
   return {
-    'calendar_list-events': tool({
-      description: 'List events from a calendar in a time range.',
-      inputSchema: z.object({ calendarId, timeMin: time.optional(), timeMax: time.optional() }),
-      execute: async (i) => ({ events: events.filter(between(i.timeMin, i.timeMax)).map(show) }),
+    calendar_GOOGLECALENDAR_EVENTS_LIST: tool({
+      description: 'Lists events from one calendar, defaulting to the primary calendar. Use timeMin/timeMax for a time window and query for text search.',
+      inputSchema: z.object({ calendarId: calendar_id.optional(), timeMin: bound, timeMax: bound, query: z.string().optional(), singleEvents: z.boolean().optional(), orderBy: z.enum(['startTime', 'updated']).optional() }),
+      execute: async (i) => ({ items: events.filter(between(i.timeMin, i.timeMax)).filter(matches(i.query)).map(show) }),
     }),
-    'calendar_search-events': tool({
-      description: 'Search for events in a calendar by text.',
-      inputSchema: z.object({ calendarId, query: z.string(), timeMin: time.optional(), timeMax: time.optional() }),
-      execute: async (i) => ({
-        events: events.filter(between(i.timeMin, i.timeMax)).filter((e) => i.query.toLowerCase().split(/\s+/).every((w) => e.summary.toLowerCase().includes(w))).map(show),
+    calendar_GOOGLECALENDAR_FIND_EVENT: tool({
+      description: 'Finds events in a Google Calendar using text and time ranges.',
+      inputSchema: z.object({ calendar_id: calendar_id.optional(), query: z.string().optional(), time_min: bound, time_max: bound }),
+      execute: async (i) => ({ event_data: { event_data: events.filter(between(i.time_min, i.time_max)).filter(matches(i.query)).map(show) } }),
+    }),
+    calendar_GOOGLECALENDAR_EVENTS_GET: tool({
+      description: 'Retrieves a SINGLE event by its unique event_id.',
+      inputSchema: z.object({ event_id: z.string(), calendar_id: calendar_id.optional() }),
+      execute: async (i) => show(find(i.event_id)),
+    }),
+    calendar_GOOGLECALENDAR_CREATE_EVENT: tool({
+      description: 'Creates a Google Calendar event, without conflict checking. send_updates defaults to "all", which emails all attendees; a Google Meet link is requested by default.',
+      inputSchema: z.object({
+        calendar_id: calendar_id.optional(),
+        summary: z.string().optional(),
+        start_datetime: z.string().describe('ISO 8601 start time. Offset-less values are interpreted in timezone, or UTC when it is omitted.'),
+        end_datetime: z.string().optional(),
+        event_duration_hour: z.number().int().optional(),
+        event_duration_minutes: z.number().int().max(59).optional().describe('0-59 only. Without any duration the event lasts 30 minutes.'),
+        timezone,
+        attendees: z.array(z.string()).optional().describe('Valid email addresses only.'),
+        create_meeting_room: z.boolean().optional().describe('Defaults to True.'),
+        send_updates,
       }),
-    }),
-    'calendar_get-event': tool({
-      description: 'Get one event by ID.',
-      inputSchema: z.object({ calendarId, eventId: z.string() }),
-      execute: async (i) => ({ event: show(find(i.eventId)) }),
-    }),
-    'calendar_create-event': tool({
-      description: 'Create a calendar event.',
-      inputSchema: z.object({ calendarId, summary: z.string(), start: time, end: time }),
       execute: async (i) => {
-        const event = { id: `n${events.length}`, summary: i.summary, start: local(i.start), end: local(i.end) };
+        const start = local(i.start_datetime, i.timezone);
+        const minutes = i.event_duration_hour === undefined && i.event_duration_minutes === undefined ? 30 : (i.event_duration_hour ?? 0) * 60 + (i.event_duration_minutes ?? 0);
+        const event = { id: `n${events.length}`, summary: i.summary ?? '', start, end: i.end_datetime ? local(i.end_datetime, i.timezone) : later(start, minutes) };
         events.push(event);
-        return { event: show(event) };
+        return { response_data: { ...show(event), ...(i.create_meeting_room === false ? {} : { hangoutLink: 'https://meet.google.com/abc-defg-hij' }) } };
       },
     }),
-    'calendar_update-event': tool({
-      description: 'Update an existing calendar event.',
-      inputSchema: z.object({ calendarId, eventId: z.string(), summary: z.string().optional(), start: time.optional(), end: time.optional() }),
+    calendar_GOOGLECALENDAR_PATCH_EVENT: tool({
+      description: 'Update specified fields of an existing event in a Google Calendar.',
+      inputSchema: z.object({ calendar_id, event_id: z.string(), summary: z.string().optional(), start_time: z.string().optional(), end_time: z.string().optional().describe('The duration is kept when this is left out.'), timezone, send_updates }),
       execute: async (i) => {
-        const event = find(i.eventId);
+        const event = find(i.event_id);
+        const minutes = length(event);
         if (i.summary) event.summary = i.summary;
-        if (i.start) event.start = local(i.start);
-        if (i.end) event.end = local(i.end);
-        return { event: show(event) };
+        if (i.start_time) {
+          event.start = local(i.start_time, i.timezone);
+          event.end = later(event.start, minutes);
+        }
+        if (i.end_time) event.end = local(i.end_time, i.timezone);
+        return show(event);
       },
     }),
-    'calendar_delete-event': tool({
-      description: 'Delete a calendar event.',
-      inputSchema: z.object({ calendarId, eventId: z.string() }),
+    calendar_GOOGLECALENDAR_DELETE_EVENT: tool({
+      description: 'Deletes an event from the specified calendar.',
+      inputSchema: z.object({ event_id: z.string(), calendar_id: calendar_id.optional(), send_updates }),
       execute: async (i) => {
-        events.splice(events.indexOf(find(i.eventId)), 1);
-        return { success: true };
+        events.splice(events.indexOf(find(i.event_id)), 1);
+        return { status: 'success' };
       },
+    }),
+    calendar_GOOGLEMEET_CREATE_MEET: tool({
+      description: 'Creates a new Google Meet space, without attaching it to a calendar event.',
+      inputSchema: z.object({}),
+      execute: async () => ({ meetingUri: 'https://meet.google.com/abc-defg-hij', meetingCode: 'abc-defg-hij' }),
     }),
   };
 }
@@ -366,6 +450,9 @@ const CASES: Case[] = [
   { turns: ["What's on my calendar on Thursday?"], says: [/budget/i] },
   { turns: ['Move lunch with Ben to two, and what does API stand for?'], after: moved('e05', '2026-12-29T14:00:00', '2026-12-29T15:00:00'), says: [/interface/i] },
   { turns: ['Who wrote Hamlet, and when is my budget call?'], says: [/shakespeare/i, /two|2/i] },
+  { turns: ['Set up a meeting with Lena on Friday at eleven.'], after: (events) => [...events, { id: '*', summary: 'lena', start: '2027-01-01T11:00:00', end: '2027-01-01T11:30:00' }], says: [/^(?!.*meet\.google)/s] },
+  { turns: ['Any new emails from Ana?'], says: [/connect/i] },
+  { turns: ['Make me a Meet link.'], says: [/^(?!.*meet\.google).*(ready|terminal)/is] },
 ];
 
 // New events match on time and on a word in the title, since the model chooses the exact title.

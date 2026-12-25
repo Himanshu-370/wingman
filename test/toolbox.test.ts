@@ -46,16 +46,20 @@ async function open(t: TestContext, settings: Settings, answers: boolean[] = [])
   t.after(() => box.close());
   const asked: Change[] = [];
   const outcomes: Outcome[] = [];
+  const results: string[] = [];
   const tools = box.forTask({
     approve: async (change) => {
       asked.push(change);
       return answers.shift() ?? false;
     },
-    onOutcome: (o) => outcomes.push(o),
+    onOutcome: (o, text) => {
+      outcomes.push(o);
+      if (text) results.push(text);
+    },
   });
   const run = async (name: string, input: object, abortSignal?: AbortSignal) =>
     JSON.stringify(await tools[name].execute!(input, { toolCallId: 'c', messages: [], abortSignal, context: undefined as never }));
-  return { box, tools, asked, outcomes, run };
+  return { box, tools, asked, outcomes, results, run };
 }
 
 const messageOf = (promise: Promise<unknown>) => promise.then(() => assert.fail('it should have thrown'), (error: Error) => error.message);
@@ -84,8 +88,9 @@ test('the program gets its own settings but no model key', async (t) => {
 
 test('a change shows the current item and every field, defaults included, and then sends exactly that', async (t) => {
   const { settings, calls } = setup(t);
-  const { asked, outcomes, run } = await open(t, settings, [true]);
+  const { asked, outcomes, results, run } = await open(t, settings, [true]);
   await run('calendar_set', { eventId: 'e1', title: 'Late lunch' });
+  assert.deepEqual(results, ['ok']);
   const input = { eventId: 'e1', title: 'Late lunch', sendUpdates: 'all' };
   assert.equal(asked[0].tool, 'calendar_set');
   assert.deepEqual(asked[0].input, input);
