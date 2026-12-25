@@ -98,22 +98,34 @@ test('a leave that hangs is given up after 12 s', async (t) => {
   assert.equal((await leave(t, { button: true, hang: true })).confirmed, false);
 });
 
-test('only the timer that reads the captions is sped up', (t) => {
-  const started: [string, number][] = [];
+test('only the timer that reads the captions is sped up, even after Meet wraps every timer', (t) => {
+  const started: number[] = [];
   const scope = globalThis as { window?: unknown };
-  scope.window = { setInterval: (fn: () => void, ms: number) => started.push([String(fn), ms]) };
+  type Start = (fn: () => void, ms: number) => void;
+  const page: { setInterval: Start } = { setInterval: (_fn, ms) => started.push(ms) };
+  scope.window = page;
   t.after(() => delete scope.window);
   fasterCaptions();
-  const page = scope.window as { setInterval(fn: () => void, ms: number): void };
-  const provider = { _checkCaptions() {} };
-  page.setInterval(() => provider._checkCaptions(), 1000);
-  page.setInterval(() => {}, 1000);
-  assert.deepEqual(started.map(([, ms]) => ms), [200, 1000]);
+  const inner = page.setInterval;
+  page.setInterval = (fn, ms) => inner(() => fn(), ms); // the real Meet page does this, which hides the function
+  const library = {
+    _checkCaptions() {},
+    _observe() {
+      page.setInterval(() => this._checkCaptions(), 1000);
+      page.setInterval(() => {}, 5000);
+    },
+    other() {
+      page.setInterval(() => {}, 1000);
+    },
+  };
+  library._observe();
+  library.other();
+  assert.deepEqual(started, [200, 5000, 1000]);
 });
 
-test('the installed library still reads the captions with the timer that is sped up', () => {
+test('the installed library still starts the caption timer the way the speed-up expects', () => {
   const file = import.meta.resolve('@vibeconferencing/calls').replace(/[^/]*$/, 'providers/google-meet-provider.js');
-  assert.match(readFileSync(new URL(file), 'utf8'), /setInterval\(\(\) => this\._checkCaptions\(\), 1000\)/);
+  assert.match(readFileSync(new URL(file), 'utf8'), / _observe\([^)]*\) \{[^}]*setInterval\(\(\) => this\._checkCaptions\(\), 1000\)/);
 });
 
 test('the caption language is set in the page, and a failure is told instead of thrown', async (t) => {

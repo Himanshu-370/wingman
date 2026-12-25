@@ -11,7 +11,8 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 // Runs in the page before the library. The library reads Meet's captions once a second, which adds up to a second to every reply.
 export function fasterCaptions(): void {
   const start = window.setInterval.bind(window) as (fn: () => void, ms?: number, ...rest: unknown[]) => number;
-  const faster = (fn: () => void, ms?: number, ...rest: unknown[]) => start(fn, ms === 1000 && String(fn).includes('_checkCaptions') ? 200 : ms, ...rest);
+  // Known by its caller, _observe: Meet wraps every timer's function in its own, so the function itself cannot be recognised.
+  const faster = (fn: () => void, ms?: number, ...rest: unknown[]) => start(fn, ms === 1000 && /\b_observe\b/.test(new Error().stack ?? '') ? 200 : ms, ...rest);
   window.setInterval = faster as typeof window.setInterval;
 }
 
@@ -22,7 +23,16 @@ type LanguagePage = { __vibeconfCall: { setCaptionLanguage(tag: string): Promise
 export async function setCaptionLanguage(page: Page | undefined, tag: string): Promise<string> {
   try {
     if (!page) throw new Error('no Meet page');
-    const r = await page.evaluate((t) => (window as unknown as LanguagePage).__vibeconfCall.setCaptionLanguage(t), tag);
+    // shortcut: Meet renamed the menu in October 2026 and library 0.1.0-alpha.2 looks for the old name, so it gets that back. Drop this from alpha.4 on.
+    const r = await page.evaluate((t) => {
+      const rename = setInterval(() => {
+        for (const menu of document.querySelectorAll('[role="combobox"]')) {
+          const label = menu.getAttribute('aria-labelledby')?.split(/\s+/).map((id) => document.getElementById(id)?.textContent).join(' ');
+          if (/meeting language/i.test(menu.getAttribute('aria-label') || label || '')) menu.setAttribute('aria-label', 'Language of the meeting');
+        }
+      }, 100);
+      return (window as unknown as LanguagePage).__vibeconfCall.setCaptionLanguage(t).finally(() => clearInterval(rename));
+    }, tag);
     if (r.ok) return `Caption language: ${r.language}`;
     throw new Error(r.error);
   } catch (error) {
