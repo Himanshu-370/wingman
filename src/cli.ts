@@ -286,7 +286,7 @@ async function main(): Promise<void> {
       allowed: settings.allowed_speakers,
       toolbox,
       run: (tools, history, request, signal) =>
-        runTask({ agent, resolved: resolvedBack, tools, history, request, now: new Date(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, signal }),
+        runTask({ agent, resolved: resolvedBack, tools, history, allowed: settings.allowed_speakers, request, now: new Date(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, signal }),
       announce: (text, signal) => talk.announce(text, signal),
       print: (text) => console.log(`  ${clean(text)}`),
       log: onLog,

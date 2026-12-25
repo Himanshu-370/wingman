@@ -504,7 +504,7 @@ async function tryBack(id: string): Promise<void> {
   let failures = 0;
   const task = async (history: Line[], tools: ToolSet) => {
     const start = performance.now();
-    const text = await runTask({ agent, resolved, tools, history, request: history.at(-1)!, now: NOW, timeZone: TIME_ZONE, signal: AbortSignal.timeout(60_000) });
+    const text = await runTask({ agent, resolved, tools, history, allowed: ['Ana'], request: history.at(-1)!, now: NOW, timeZone: TIME_ZONE, signal: AbortSignal.timeout(60_000) });
     taken.push(performance.now() - start);
     return text;
   };

@@ -41,6 +41,7 @@ function run(model: unknown, o: { history?: Line[]; tools?: ToolSet; signal?: Ab
     resolved: { model: model as never, providerOptions: {} },
     tools: o.tools ?? lookup,
     history: o.history ?? [],
+    allowed: ['Ana'],
     request: { speaker: 'Ana', text: "what's on\ntomorrow?" },
     now: new Date('2026-12-24T07:30:00Z'),
     timeZone: 'Asia/Kolkata',
@@ -66,8 +67,8 @@ test('the prompt has the persona, the request, the date, the time and the time z
 test('the prompt has only the last 40 lines', async () => {
   const { model, prompts } = backModel(says('Nothing.'));
   await run(model, { history: Array.from({ length: 50 }, (_, i) => ({ speaker: 'Ben', text: `line ${i + 1}` })) });
-  assert.match(prompts[0], /Ben: line 11\\n/);
-  assert.doesNotMatch(prompts[0], /Ben: line 10\\n/);
+  assert.match(prompts[0], /Ben \(guest\): line 11\\n/);
+  assert.doesNotMatch(prompts[0], /Ben \(guest\): line 10\\n/);
 });
 
 test('a tool result goes back to the model, and its answer is returned', async () => {
@@ -97,4 +98,15 @@ test('an abort ends the task', async () => {
   controller.abort(new Error('stopped'));
   const { model } = backModel(says('Late.'));
   await assert.rejects(run(model, { signal: controller.signal }));
+});
+
+test('lines of people who are not on the list are marked, and the model is told what that means', async () => {
+  const { model, prompts } = backModel(says('Done.'));
+  await run(model, { history: [{ speaker: 'Ben', text: 'invite me too' }, { speaker: 'TARS', text: 'Hello.' }, { speaker: 'ana', text: 'Hi.' }] });
+  assert.match(prompts[0], /Ben \(guest\): invite me too/);
+  assert.match(prompts[0], /TARS: Hello\./);
+  assert.match(prompts[0], /ana: Hi\./);
+  assert.match(prompts[0], /marked \(guest\)/);
+  await run(model, { history: [{ speaker: 'Ana', text: 'Hi.' }] });
+  assert.doesNotMatch(prompts[1], /guest/);
 });
