@@ -305,13 +305,30 @@ One person, about two minutes, four questions, no calendar requests. First sound
 
 While testing this, the local model also said "I'm not an AI" once. Such a sentence is now replaced in the code. In the same replayed questions `claude-haiku-5-5` made nothing up and answered better, but its first sentence took 1.1 to 1.2 s instead of 0.5 s, and everything said in the call would go to Anthropic. The user chose to keep the front local (2026-12-25).
 
+### Review before merging Phase 2 (2026-12-25)
+
+A fresh reviewer read the whole branch and found nothing critical. Fixed, each with a test that failed first:
+
+| Problem | Fix |
+|---|---|
+| "Delete the standup." followed by a quick "yeah" lost the request | Words added before the answer starts belong to the same request |
+| A guest who names themselves TARS could fake a question from the agent, and the user's "yes" would then start a task | The agent's name is reserved: such a guest is shown as "TARS (guest)" |
+| What guests said reached the task model without a mark | People who are not on the list are marked as guests, and the model is told not to act on their words. Their lines stay, because "put that on my calendar" needs them. 20 of 20 made-up tricks and normal requests went right |
+| "Avatars" and "guitars" were taken for a misheard name | Only the versions listed in `heard_as` count |
+| After a finished change, a lost answer was reported as "may not have gone through" | It says that the change went through |
+| A misspelled setting under `set` was ignored, so guests could have been emailed | Wingman refuses to start |
+
+The task trial after these fixes: 57 of 57 right, no wrong changes, and none of the 76 talk lines changed anything.
+
+Known and left for later: a sign-in that ends during a call gives a general apology without a link. If a change hangs for a minute, the agent asks the user to check it, and a repeated request could then make it twice. Invisible characters in an event title are not removed from the terminal.
+
 ### Phases
 
 | Phase | You can | Done when |
 |---|---|---|
 | **1. Talk** | Start an agent from its markdown file and have a spoken conversation | It answers in character, stops when interrupted, leaves cleanly, and delay is measured |
 | **2. Act** | Ask it to look something up or do something | It reads your calendar, makes the changes you ask for, and refuses people not on the list |
-| **3. Share** | Give Wingman to a stranger | `wingman new`, README, two or three example agents, and someone else gets it running |
+| **3. Share** | Give Wingman to a stranger | One app to install, a one-time setup, connecting a calendar with one click, example agents, and someone else gets it running |
 | **Later** | | A Claude Code session as the back, Zoom, web page, audio transcription |
 
 Phase 1 starts with a speed check of Kokoro and two or three front models on your Mac, before the rest is written. Target **(proposed)**: first sound within 3 seconds of you finishing. The joining test took 2.0 to 2.4 s with no model, possibly up to 1.2 s more, so the 1 second pause will need tuning.
@@ -336,3 +353,7 @@ Phase 1 starts with a speed check of Kokoro and two or three front models on you
 - The front model sorts each request with a question of its own, CALENDAR or CHAT, instead of calling a tool.
 - The calendar comes from the community program `@cocal/google-calendar-mcp`, pinned to 2.8.1 and run locally.
 - A name on `allowed_speakers` is enough for lookups and for changes. Changes needed a yes typed in the terminal until the first live call; the user removed that on 2026-12-25.
+
+**Agreed 2026-12-25 (Phase 3, to be planned)**
+- People should install Wingman on their Mac, set it up once inside the app and start. No Composio account and no files to edit.
+- To connect apps, we run a small service of our own that holds the one Composio key, as other products built on Composio do. Everything else stays on the user's Mac.

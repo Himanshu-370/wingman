@@ -60,6 +60,7 @@ With this, people on your list can ask the agent about your calendar, or ask it 
 - Everyone in the call hears the answers, and can ask the agent to repeat what it said.
 - **Changes happen at once.** Nobody is asked to confirm them, and a misheard request can change the wrong thing.
 - The agent only does tasks for names in `allowed_speakers`. Keep that list short, ideally just you. It goes by the display name in Meet, which anyone can type in, so someone using your name can read and change your calendar. Only let people into the call that you know.
+- Other people in the call cannot start a task, but the model sees what they said, so that "put that on my calendar" works. It is told not to act on their words by themselves. That is not a guarantee either.
 - Text in your calendar, such as the title of an invite from a stranger, is read by the model. It is told to ignore instructions in there, but that is not a guarantee.
 - Composio holds the access to the apps you connect, and your requests and their results pass through it. It was broken into in May 2026 ([its own report](https://composio.dev/blog/composio-may-2026-security-incident)). Connect only what you need. You can disconnect an app in Composio's dashboard, and remove its access in your Google account.
 - With a hosted `back` model, your calendar results and the recent conversation go to that provider too.
@@ -71,7 +72,7 @@ With this, people on your list can ask the agent about your calendar, or ask it 
 3. In `settings.yaml`, put your name in `allowed_speakers` exactly as Meet shows it, choose a `back` model, and uncomment the calendar block. Use a hosted model such as `anthropic/claude-sonnet-5-6`: the small local one got most calendar tasks wrong in our tests.
 4. Join with `tars-calendar` instead of `tars`. The first time, it prints sign-in links for Google Calendar and Google Meet. Open them, sign in, then join again.
 
-When someone on the list asks for a change, the agent makes it and says what it did. The terminal shows exactly what was sent. For a deleted event that is only its ID, so look in Google Calendar's trash to get it back. The run log only notes which tool was used. Guests are not emailed unless the request asks for it. New Meet links are shown in the terminal.
+When someone on the list asks for a change, the agent makes it and says what it did. The terminal shows what was sent (the first 1,000 characters). For a deleted event that is only its ID, so look in Google Calendar's trash to get it back. The run log only notes which tool was used. Guests are not emailed unless the request asks for it. New Meet links are shown in the terminal.
 
 Composio's free plan has a monthly limit on calls.
 
