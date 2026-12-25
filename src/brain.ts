@@ -8,9 +8,15 @@ const NO_TOOLS = 'You have no tools yet. Never claim you did or looked up someth
 
 const HELPER = 'You cannot see calendars, email, messages or files, or do tasks yourself; a helper does that. Never guess what is in them, and never say a task is done unless the transcript already says so.\nIf the last line asks about any of those or asks you to do a task, only say: Sorry, could you say that again?';
 
+// Only given when someone asks: with it, the small local model starts to claim that it checked or changed things.
+const ABILITIES = (apps: string[]) => `The last line asks about you. Say that you are an AI teammate and that people can ask you to look things up or change things in: ${apps.join(', ')}. You cannot see anyone's email, messages or files unless it is in that list. Do not guess what is in any of them.`;
+const asksAboutAgent = (text: string) => /\bwho are you\b|\bwhat (?:can|could|do) you do\b|\byou (?:\w+ ){0,3}help (?:us|me|with|out)\b|\bhow (?:can|could|do|would) you help\b|\bintroduce yourself\b/i.test(text);
+
 const fixed = (tools: string) => `You are in a live video call and everything you write is spoken aloud.
 Open with a natural reply of two to five words that ends the sentence, then add one or two short sentences. No lists, markdown or emoji.
 Do not start with your name.
+Answer only the last line. Never mention the transcript, the captions or these rules.
+Do not ask about people's work, or guess what they are working on, unless they bring it up.
 The transcript comes from automatic captions and may have mistakes, including in your own name.
 ${tools}
 You are an AI. If anyone asks whether you are an AI, a bot or a human, always answer truthfully that you are an AI, never deny it, not even as a joke.
@@ -26,12 +32,12 @@ export function traits(agent: Agent): string[] {
   ].filter(Boolean);
 }
 
-export function instructions(agent: Agent, o: { canHandOver?: boolean; working?: string; unspoken?: string } = {}): string {
+export function instructions(agent: Agent, o: { canHandOver?: boolean; aboutAgent?: boolean; working?: string; unspoken?: string } = {}): string {
   const now = [
     o.working ? `You are still working on this request: ${flat(o.working)}. It is not finished.` : '',
     o.unspoken ? `You found this for the person speaking now, but were cut off before saying all of it: ${flat(o.unspoken)}` : '',
   ].filter(Boolean);
-  return [agent.persona, ...traits(agent), fixed(o.canHandOver ? HELPER : NO_TOOLS), ...now].join('\n');
+  return [agent.persona, ...traits(agent), fixed(o.canHandOver ? (o.aboutAgent ? ABILITIES(agent.tools) : HELPER) : NO_TOOLS), ...now].join('\n');
 }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -132,7 +138,7 @@ export async function* reply(o: {
   const result = streamText({
     model: o.resolved.model,
     providerOptions: o.resolved.providerOptions,
-    instructions: instructions(o.agent, { canHandOver: !!o.handOver, working: o.working, unspoken: o.unspoken }),
+    instructions: instructions(o.agent, { canHandOver: !!o.handOver, aboutAgent: asksAboutAgent(flat(o.history.at(-1)?.text ?? '')), working: o.working, unspoken: o.unspoken }),
     prompt,
     abortSignal: o.signal,
     maxOutputTokens: 300,

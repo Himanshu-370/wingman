@@ -371,3 +371,16 @@ test('an answer to the question a task ended with is handed over without sorting
     assert.equal(seen.sorted.length, sorted);
   }
 });
+
+test('the agent hears which apps it can use only when someone asks about it', async () => {
+  const prompt = async (text: string) => {
+    const { model, seen } = sortingModel('CHAT');
+    await collect(reply({ agent: { ...agent, tools: ['calendar', 'music'] }, resolved: resolved(model), history: [{ speaker: 'Ana', text }], signal: never, handOver: () => 'x' }));
+    return seen.streamed[0];
+  };
+  for (const text of ['Um. Who are you?', 'So, what can you do?', 'Um, how do you think you can help us, uh, by being on the call?']) assert.match(await prompt(text), /change things in: calendar, music\./, text);
+  for (const text of ['Clear my Friday.', 'What do you think of Mondays?']) {
+    assert.doesNotMatch(await prompt(text), /change things in/, text);
+    assert.match(await prompt(text), /You cannot see calendars/);
+  }
+});

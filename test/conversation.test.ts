@@ -924,3 +924,38 @@ timed('a task that cannot start gives the apology instead of silence', async () 
   await settle();
   assert.deepEqual(clips.map((c) => c.text), [APOLOGY]);
 });
+
+timed('a reply stops after three sentences, and the model is told to stop too', async () => {
+  let signal!: AbortSignal;
+  const { conv, clips } = setup((_history, s) => {
+    signal = s;
+    return lines('One. ', 'Two. ', 'Three. ', 'Four. ', 'Five.');
+  });
+  void conv.heard(say('TARS, who are you?'));
+  await settle();
+  assert.deepEqual(clips.map((c) => c.text), ['One.', 'Two.', 'Three.']);
+  assert.equal(signal.aborted, true);
+});
+
+timed('the result of a task is said in full', async (t) => {
+  const { conv, clips } = setup(() => lines('x'));
+  void conv.announce('One. Two. Three. Four. Five.');
+  await pass(t, 1700);
+  assert.equal(clips.length, 5);
+});
+
+timed('a sentence that denies being an AI is never said', async () => {
+  for (const [text, want] of [
+    ["I'm not an AI.", 'I am an AI.'],
+    ['I am not a robot, Ana.', 'I am an AI.'],
+    ["I'm a human like you.", 'I am an AI.'],
+    ['I\u2019m a real person.', 'I am an AI.'],
+    ["I'm an AI, not a human.", "I'm an AI, not a human."],
+    ["I'm not a fan of Mondays.", "I'm not a fan of Mondays."],
+  ]) {
+    const { conv, clips } = setup(() => lines(text));
+    void conv.heard(say('TARS, what do you think of Mondays?'));
+    await settle();
+    assert.deepEqual(clips.map((c) => c.text), [want]);
+  }
+});

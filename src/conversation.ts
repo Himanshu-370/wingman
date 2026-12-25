@@ -42,6 +42,9 @@ const APOLOGY = 'Sorry, I had a problem answering that.';
 const REPLY_MS = 10_000;
 const TALK_MS = 500;
 // Captions trail the voice, and a question only counts as finished 1.2 s after its last caption. Less would talk over it.
+// The prompt forbids this, but the small local model said it anyway.
+const DENIES_AI = /\bI(?:['\u2019]m| am) (?:not (?:an? )?(?:AI|bot|robot|machine|computer|program)|(?:an? )?(?:real |actual )?(?:human|person))\b/i;
+const MAX_SENTENCES = 3; // small models ramble, whatever the prompt says
 const QUIET_MS = 1500;
 const GIVE_UP_MS = 60_000;
 const POLL_MS = 100;
@@ -200,12 +203,14 @@ export class Conversation {
   }
 
   private async run(a: Answer, chunks: AsyncIterable<string>, isReply: boolean): Promise<void> {
+    let said = 0;
     try {
       for await (const text of sentences(chunks)) {
-        if (!(await this.speak(a, text, true, isReply))) {
+        if (!(await this.speak(a, isReply && DENIES_AI.test(text) ? 'I am an AI.' : text, true, isReply))) {
           a.complete = false;
           break;
         }
+        if (isReply && ++said === MAX_SENTENCES) break;
       }
     } catch (error) {
       if (!a.ctrl.signal.aborted) {
