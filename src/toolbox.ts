@@ -78,6 +78,9 @@ async function open(name: string, config: ToolConfig, timeout: number): Promise<
     const wanted = [...config.read, ...config.change];
     const missing = wanted.find((tool) => !definitions.has(tool));
     if (missing) throw new Error(`Tool "${name}" has no "${plain(missing)}". Check read and change in settings.yaml.`);
+    // A misspelled setting would be ignored without a word, and guests would get emails after all.
+    const unknown = Object.keys(config.set).find((key) => !config.change.some((tool) => key in propertiesOf(definitions.get(tool)!)));
+    if (unknown) throw new Error(`No tool under change in "${name}" has a field "${plain(unknown)}". Check set in settings.yaml.`);
     if (config.check) {
       const result = await client.callTool({ name: config.check, arguments: {}, options: { timeout } }).catch((error: unknown) => {
         throw new Error(`Tool "${name}" started but is not working: ${reason(error)}`);

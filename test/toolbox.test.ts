@@ -129,6 +129,7 @@ test('setup mistakes give one line and leave no program behind', async (t) => {
   const cases: [Partial<ToolConfig>, RegExp][] = [
     [{ read: ['list', 'get', 'nope'] }, /^Tool "calendar" has no "nope"/],
     [{ read: ['list', 'get', 'sick'], check: 'sick' }, /^Tool "calendar" started but is not working: Signed out\. Please sign in \[31magain$/],
+    [{ set: { send_updates: 'none' } }, /^No tool under change in "calendar" has a field "send_updates"/],
     [{ env: { MODE: 'exit' } }, /^Tool "calendar" did not start/],
     [{ env: { MODE: 'silent' } }, /^Tool "calendar" did not start/],
     [{ command: '/nowhere/nothing' }, /^Tool "calendar" did not start/],
