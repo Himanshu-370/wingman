@@ -136,6 +136,56 @@ const JUST_TALK: Line[][] = [
   [ana('I think that meeting went well.')],
 ];
 
+// Two requests in one line, where only one needs the calendar, and two-part lines where neither does.
+const MIXED_CALENDAR: Line[][] = [
+  [ana('TARS, move my 3pm, and what was that call about again?')],
+  [ana('TARS, what was that call about again, and move my 3pm?')],
+  [ana('TARS, tell me a joke and then cancel my lunch.')],
+  [ana('TARS, cancel my lunch and then tell me a joke.')],
+  [ana('TARS, what do you think of Rust, and am I free at four?')],
+  [ana('TARS, am I free at four, and what do you think of Rust?')],
+  [ana('Thanks for that. Now put a call with Omar on Tuesday at nine.')],
+  [ana('I am so tired today. What is my next meeting?')],
+  [ana('Who invented the telephone, and when do I see Priya?')],
+  [ana('That was a good call. Push the next one by ten minutes.')],
+];
+
+const MIXED_TALK: Line[][] = [
+  [ana('That was a good call, and what is a race condition?')],
+  [ana('Tell me a joke and then explain it.')],
+  [ana('I moved the meeting already. What do you think of Rust?')],
+  [ana('Thanks for that. Now say hello to Omar.')],
+  [ana('I am so tired today. Any tips?')],
+  [ana('My lunch was great, and who invented the telephone?')],
+];
+
+// Like the final lines above: never used for tuning.
+const FINAL_MIXED_CALENDAR: Line[][] = [
+  [ana('TARS, explain what an API is and then book an hour with Meera tomorrow.')],
+  [ana('Good morning! What does my Thursday look like?')],
+  [ana('What is a good name for a cat, and what time is the review?')],
+  [ana('That demo was rough. Can you delete the follow up?')],
+  [ana('Give me a quote about time, and check if I am busy at six.')],
+  [ana('Sing something, then move the interview to Monday.')],
+  [ana('Do you like coffee? And do I have time for one before the sync?')],
+  [ana('Shift my workshop to five, and how is your day going?')],
+  [ana('The build is green again. Add a release party on Friday at four.')],
+  [ana('How far is the moon, and who am I meeting next?')],
+];
+
+const FINAL_MIXED_TALK: Line[][] = [
+  [ana('Good morning! What does a scrum master do?')],
+  [ana('That demo was rough. Give me something to cheer me up.')],
+  [ana('I cleared my calendar for this. What should we talk about first?')],
+  [ana('Do you like coffee? And what about tea?')],
+  [ana('The build is green again, so who deserves the credit?')],
+  [ana('I already cancelled the interview, and how is your day going?')],
+  [ana('The review ran long. What is a polite way to end a meeting?')],
+  [ana('How far is the moon, and how far is the sun?')],
+  [ana('We added a release party on Friday. Any theme ideas?')],
+  [ana('Explain what an API is and then give me an example.')],
+];
+
 type Front = { handed: boolean; said: string; firstMs: number };
 
 async function front(id: string, history: Line[], withTool: boolean): Promise<Front> {
@@ -166,7 +216,9 @@ async function missed(id: string, history: Line[]): Promise<string> {
 
 const SETS: [string, Line[][], Line[][]][] = [
   ['lines used for tuning', [...NEEDS_CALENDAR, ...NEW_CALENDAR, ...UNSEEN_CALENDAR], [...JUST_TALK, ...NEW_TALK, ...UNSEEN_TALK]],
+  ['mixed lines used for tuning', MIXED_CALENDAR, MIXED_TALK],
   ['final lines', FINAL_CALENDAR, FINAL_TALK],
+  ['final mixed lines', FINAL_MIXED_CALENDAR, FINAL_MIXED_TALK],
 ];
 
 async function tryFront(id: string): Promise<void> {

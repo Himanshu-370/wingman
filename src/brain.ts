@@ -64,7 +64,8 @@ export async function needsHelper(o: { agent: Agent; resolved: ReturnType<typeof
     providerOptions: o.resolved.providerOptions,
     instructions: `Sort the last line of a call transcript. Answer with one word.
 CALENDAR: answering it needs someone's real calendar. It asks when an event is, what someone has on, who they are meeting, or whether they have time; or it asks to create, move, change or cancel an event or block time.
-CHAT: anything else: opinions, jokes, general knowledge, greetings, thanks, or telling something without asking for anything.
+CHAT: nothing in the line needs a calendar: opinions, jokes, general knowledge, greetings, thanks, or telling something without asking for anything.
+The last line may hold two things. If any part of it is CALENDAR, answer CALENDAR, even when it starts with chat.
 If you are not sure, answer CALENDAR.
 Examples:
 Have I got time for a call later? CALENDAR
@@ -72,9 +73,14 @@ Is the launch party this month? CALENDAR
 Take the review off tomorrow. CALENDAR
 What time is the demo on Monday? CALENDAR
 What is after the demo? CALENDAR
+Tell me a fact, then take the review off. CALENDAR
+How are you? And when is the demo? CALENDAR
+Nice work. Move the demo back a day. CALENDAR
+Have I got time at noon, and do you like tea? CALENDAR
 The sync went fine. CHAT
 We built a scheduling page. CHAT
 How long is a sprint? CHAT
+The sync went fine, and how long is a sprint? CHAT
 Good, thanks. CHAT`,
     prompt: `Transcript:\n${lines.join('\n')}\n\nLast line: ${lines.at(-1)}\nCALENDAR or CHAT?`,
     maxOutputTokens: 16,
