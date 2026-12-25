@@ -37,6 +37,7 @@ test('a full agent file gives every field and a trimmed persona', () => {
     writeFile(dir, 'tars.md', [
       '---',
       'name: TARS',
+      'heard_as: [taurus, stars]',
       'voice: am_michael',
       'humor: 75',
       'honesty: 90',
@@ -49,6 +50,7 @@ test('a full agent file gives every field and a trimmed persona', () => {
     ].join('\n'));
     assert.deepEqual(loadAgent('tars', dir), {
       name: 'TARS',
+      heard_as: ['taurus', 'stars'],
       voice: 'am_michael',
       humor: 75,
       honesty: 90,

@@ -8,6 +8,7 @@ import { loadAgent } from './agent.ts';
 import { runTask } from './back.ts';
 import { reply } from './brain.ts';
 import { Conversation, type Meeting } from './conversation.ts';
+import { fixName } from './gate.ts';
 import { Jobs } from './jobs.ts';
 import { joinMeet } from './joiner.ts';
 import { resolveModel } from './models.ts';
@@ -143,7 +144,9 @@ async function main(): Promise<void> {
   let crashed = false;
   const controller = new AbortController();
 
-  const turns = new Turns((u) => {
+  const turns = new Turns((said) => {
+    const u = { ...said, text: fixName(said.text, agent.name, agent.heard_as ?? []) };
+    if (u.text !== said.text) log('misheard', { text: said.text });
     heard++;
     console.log(`${clean(u.speaker) || '(no name)'}: ${clean(u.text)}`);
     // Not awaited: the next caption must not wait for a reply to be spoken.

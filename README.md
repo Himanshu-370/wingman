@@ -82,6 +82,7 @@ Copy `agents/tars.md` to `agents/yourname.md`, edit it, and join with `yourname`
 ```markdown
 ---
 name: TARS
+heard_as: [taurus, stars]
 voice: am_michael
 humor: 75
 honesty: 90
@@ -91,7 +92,7 @@ You are TARS, a dry, helpful teammate in our daily standup.
 Keep answers to one or two sentences.
 ```
 
-`voice` is the name of a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md). `tools` names what the agent may use, such as `[calendar]`. How each tool is started stays in your own `settings.yaml`, so an agent file you download cannot run programs.
+`heard_as` lists the ways captions get the name wrong. They count only when used to call the agent, as in "Taurus, what's next?". The run log notes each one it corrected. `voice` is the name of a [Kokoro voice](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md). `tools` names what the agent may use, such as `[calendar]`. How each tool is started stays in your own `settings.yaml`, so an agent file you download cannot run programs.
 
 ## Known limits
 
