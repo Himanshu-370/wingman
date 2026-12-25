@@ -8,6 +8,38 @@ const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 const LEAVE_SELECTOR = '[aria-label*="Leave call" i], [data-tooltip="Leave call"]';
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+// Runs in the page before the library. The library reads Meet's captions once a second, which adds up to a second to every reply.
+export function fasterCaptions(): void {
+  const start = window.setInterval.bind(window) as (fn: () => void, ms?: number, ...rest: unknown[]) => number;
+  // Known by its caller, _observe: Meet wraps every timer's function in its own, so the function itself cannot be recognised.
+  const faster = (fn: () => void, ms?: number, ...rest: unknown[]) => start(fn, ms === 1000 && /\b_observe\b/.test(new Error().stack ?? '') ? 200 : ms, ...rest);
+  window.setInterval = faster as typeof window.setInterval;
+}
+
+type LanguagePage = { __vibeconfCall: { setCaptionLanguage(tag: string): Promise<{ ok: boolean; language?: string; error?: string }> } };
+
+// Meet writes the captions in one language per person, and it is the bot's own that counts here. Returns what happened, for the terminal.
+// The library can do this, but its public Call has no method for it. It clicks through Meet's settings, which can take a while.
+export async function setCaptionLanguage(page: Page | undefined, tag: string): Promise<string> {
+  try {
+    if (!page) throw new Error('no Meet page');
+    // shortcut: Meet renamed the menu in October 2026 and library 0.1.0-alpha.2 looks for the old name, so it gets that back. Drop this from alpha.4 on.
+    const r = await page.evaluate((t) => {
+      const rename = setInterval(() => {
+        for (const menu of document.querySelectorAll('[role="combobox"]')) {
+          const label = menu.getAttribute('aria-labelledby')?.split(/\s+/).map((id) => document.getElementById(id)?.textContent).join(' ');
+          if (/meeting language/i.test(menu.getAttribute('aria-label') || label || '')) menu.setAttribute('aria-label', 'Language of the meeting');
+        }
+      }, 100);
+      return (window as unknown as LanguagePage).__vibeconfCall.setCaptionLanguage(t).finally(() => clearInterval(rename));
+    }, tag);
+    if (r.ok) return `Caption language: ${r.language}`;
+    throw new Error(r.error);
+  } catch (error) {
+    return `The caption language was not changed: ${error instanceof Error ? error.message : error}`;
+  }
+}
+
 // The Meet tab, not a tab restored by Chrome. Undefined when there is none.
 function meetPage(context: BrowserContext): Page | undefined {
   return context.pages().find((p) => {
@@ -96,6 +128,8 @@ export async function joinMeet(
     name: string;
     profile: string;
     signal: AbortSignal;
+    captionLanguage?: string;
+    onNote(text: string): void;
     onState(s: string): void;
     onCaption(c: { id: string | number; speaker: string; text: string }): void;
     onSpeaking(name: string, on: boolean): void;
@@ -112,6 +146,7 @@ export async function joinMeet(
   let call: Awaited<ReturnType<typeof join>>;
   let page: Page | undefined;
   try {
+    await host.context.addInitScript(fasterCaptions);
     call = await join(link, { name: o.name, host, timeoutMs: 180_000, signal: o.signal, onState: o.onState });
     page = meetPage(host.context);
   } catch (error) {
@@ -146,6 +181,9 @@ export async function joinMeet(
       end();
     }
   });
+
+  // Not awaited: the bot can already talk meanwhile.
+  if (o.captionLanguage) void setCaptionLanguage(page, o.captionLanguage).then((note) => leaving || over || o.onNote(note));
 
   return {
     play: (wav) => call.speak(wav),

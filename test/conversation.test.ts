@@ -7,7 +7,7 @@ import type { Voice } from '../src/voice.ts';
 
 const APOLOGY = 'Sorry, I had a problem answering that.';
 
-type Think = (history: Line[], signal: AbortSignal) => AsyncIterable<string>;
+type Think = (history: Line[], signal: AbortSignal) => AsyncIterable<string | (() => string)>;
 type Entry = { type: string; data: Record<string, unknown> };
 type FakeClip = {
   text: string;
@@ -226,7 +226,7 @@ timed('a second request while thinking aborts the first, even if the model ignor
   await settle();
   assert.equal(firstSignal.aborted, true);
   assert.deepEqual(synth, ['Second answer.']);
-  assert.equal(seen[1].at(-1)?.text, 'TARS, two');
+  assert.equal(seen[1].at(-1)?.text, 'TARS, one TARS, two');
   clips[0].end();
   await second;
 });
@@ -675,4 +675,341 @@ timed('a clip whose done() rejects is logged, is not in history, and the next re
   );
   clips[1].end();
   await second;
+});
+
+// Moves the clock in small steps, so that code waiting in between gets to run.
+async function pass(t: TestContext, ms: number): Promise<void> {
+  for (let done = 0; done < ms; done += 100) {
+    t.mock.timers.tick(100);
+    await settle();
+  }
+}
+
+timed('an announcement waits for 1.5 s of quiet, then says every sentence and remembers them', async (t) => {
+  let seen: Line[] = [];
+  const { conv, clips, logs } = setup((history) => {
+    seen = history;
+    return lines('Ok.');
+  });
+  const said = conv.announce('Lunch is at one. The standup is at ten.');
+  await pass(t, 1400);
+  assert.equal(clips.length, 0);
+  await pass(t, 200);
+  assert.deepEqual(clips.map((c) => c.text), ['Lunch is at one.', 'The standup is at ten.']);
+  clips.forEach((c) => c.end());
+  assert.equal(await said, true);
+  assert.equal(logs.some((l) => l.type === 'first-sound'), false);
+  void conv.heard(say('TARS, thanks'));
+  await settle();
+  assert.deepEqual(seen.map((l) => `${l.speaker}: ${l.text}`), ['TARS: Lunch is at one.', 'TARS: The standup is at ten.', 'Ana: TARS, thanks']);
+});
+
+timed('an announcement waits while someone talks, and while captions still change', async (t) => {
+  const { conv, clips } = setup(() => lines('Ok.'));
+  conv.speaking('Ana', true);
+  void conv.announce('Done.');
+  await pass(t, 3000);
+  conv.speaking('Ana', false);
+  await pass(t, 1000);
+  conv.captioned();
+  await pass(t, 1300);
+  assert.equal(clips.length, 0);
+  await pass(t, 400);
+  assert.equal(clips.length, 1);
+});
+
+timed('an announcement waits for a reply that is being thought out or spoken', async (t) => {
+  const gate = deferred<void>();
+  const { conv, clips } = setup(async function* () {
+    await gate.promise;
+    yield 'My reply.';
+  });
+  const answer = conv.heard(say('TARS, hi'));
+  void conv.announce('Done.');
+  await pass(t, 3000);
+  assert.equal(clips.length, 0);
+  gate.resolve();
+  await pass(t, 3000);
+  assert.deepEqual(clips.map((c) => c.text), ['My reply.']);
+  clips[0].end();
+  await answer;
+  await pass(t, 1700);
+  assert.deepEqual(clips.map((c) => c.text), ['My reply.', 'Done.']);
+});
+
+timed('two announcements are said in order', async (t) => {
+  const { conv, clips } = setup(() => lines('Ok.'));
+  const first = conv.announce('One.');
+  const second = conv.announce('Two.');
+  await pass(t, 3000);
+  assert.deepEqual(clips.map((c) => c.text), ['One.']);
+  clips[0].end();
+  assert.equal(await first, true);
+  await pass(t, 1700);
+  clips[1].end();
+  assert.equal(await second, true);
+});
+
+timed('talking over an announcement stops it, and the unspoken part reaches nobody', async (t) => {
+  let seen: Line[] = [];
+  const { conv, clips } = setup((history) => {
+    seen = history;
+    return lines('Ok.');
+  });
+  const said = conv.announce('You have two things. Lunch with Ana is at one.');
+  await pass(t, 1700);
+  clips[0].end();
+  await settle();
+  conv.speaking('Ben', true);
+  await pass(t, 600);
+  assert.equal(clips[1].cancelled, true);
+  assert.equal(await said, false);
+  conv.speaking('Ben', false);
+  void conv.heard(say('TARS, what were you saying?', 'Ben'));
+  await settle();
+  assert.deepEqual(seen.map((l) => l.text), ['You have two things.', 'TARS, what were you saying?']);
+});
+
+timed('a new request replaces the announcement that is playing, and one still waiting is said later', async (t) => {
+  const { conv, clips } = setup(() => lines('My reply.'));
+  const first = conv.announce('One.');
+  const second = conv.announce('Two.');
+  await pass(t, 1700);
+  const answer = conv.heard(say('TARS, how are you today?'));
+  await settle();
+  assert.equal(await first, false);
+  assert.deepEqual(clips.map((c) => c.text), ['One.', 'My reply.']);
+  clips[1].end();
+  await answer;
+  await pass(t, 1700);
+  assert.equal(clips[2].text, 'Two.');
+  clips[2].end();
+  assert.equal(await second, true);
+});
+
+timed('an announcement gives up when nobody pauses for 60 s', async (t) => {
+  const { conv, clips } = setup(() => lines('Ok.'));
+  conv.speaking('Ana', true);
+  const said = conv.announce('Done.');
+  await pass(t, 60_200);
+  assert.equal(await said, false);
+  assert.equal(clips.length, 0);
+});
+
+timed('stop ends playing and waiting announcements', async (t) => {
+  const { conv, clips } = setup(() => lines('Ok.'));
+  const first = conv.announce('One.');
+  const second = conv.announce('Two.');
+  await pass(t, 1700);
+  conv.stop();
+  assert.equal(clips[0].cancelled, true);
+  await pass(t, 200);
+  assert.deepEqual([await first, await second], [false, false]);
+  assert.equal(await conv.announce('Three.'), false);
+});
+
+timed('an announcement whose voice fails is not counted as said', async (t) => {
+  const { conv, hooks } = setup(() => lines('Ok.'));
+  hooks.voiceFail = new Error('no voice');
+  const said = conv.announce('One.');
+  await pass(t, 1700);
+  assert.equal(await said, false);
+});
+
+timed('an announcement that is no longer needed is dropped while it waits, but not once it plays', async (t) => {
+  const { conv, clips } = setup(() => lines('Ok.'));
+  const controller = new AbortController();
+  const waiting = conv.announce('Old news.', controller.signal);
+  await pass(t, 500);
+  controller.abort();
+  await pass(t, 3000);
+  assert.equal(await waiting, false);
+  assert.equal(clips.length, 0);
+  const second = new AbortController();
+  const playing = conv.announce('Fresh.', second.signal);
+  await pass(t, 1700);
+  second.abort();
+  await pass(t, 200);
+  assert.equal(clips[0].cancelled, false);
+  clips[0].end();
+  assert.equal(await playing, true);
+});
+
+timed('an early hint starts the thinking, and the same words later use it', async (t) => {
+  const asked: string[] = [];
+  const { conv, clips } = setup(async function* (history) {
+    asked.push(history.map((l) => l.text).join('|'));
+    yield 'Hi.';
+  });
+  const u = say('TARS hello');
+  void conv.expect(u);
+  await settle();
+  assert.deepEqual(asked, ['TARS hello']);
+  assert.equal(clips.length, 0); // nothing is said before the person has finished
+  void conv.heard(u);
+  await settle();
+  assert.deepEqual(asked, ['TARS hello']);
+  assert.equal(clips[0].text, 'Hi.');
+});
+
+timed('an early hint that turns out different is dropped', async (t) => {
+  const asked: string[] = [];
+  const signals: AbortSignal[] = [];
+  const { conv, clips } = setup(async function* (history, signal) {
+    asked.push(history.at(-1)!.text);
+    signals.push(signal);
+    yield `Reply to ${history.at(-1)!.text}.`;
+  });
+  void conv.expect(say('TARS delete the'));
+  await settle();
+  void conv.expect(say('TARS delete the test'));
+  await settle();
+  assert.equal(signals[0].aborted, true);
+  void conv.heard(say('TARS delete the test now'));
+  await settle();
+  assert.equal(signals[1].aborted, true);
+  assert.deepEqual(asked, ['TARS delete the', 'TARS delete the test', 'TARS delete the test now']);
+  assert.deepEqual(clips.map((c) => c.text), ['Reply to TARS delete the test now.']);
+});
+
+timed('a task never starts on an early hint, only once the person has finished', async (t) => {
+  let started = 0;
+  const { conv, clips } = setup(async function* () {
+    yield () => {
+      started++;
+      return 'Let me check.';
+    };
+  });
+  const u = say('TARS delete the test');
+  void conv.expect(u);
+  await settle();
+  assert.equal(started, 0);
+  void conv.heard(u);
+  await settle();
+  assert.equal(started, 1);
+  assert.equal(clips[0].text, 'Let me check.');
+});
+
+timed('an early hint not meant for the agent, or after the end, starts nothing', async (t) => {
+  let asked = 0;
+  const { conv } = setup(async function* () {
+    asked++;
+    yield 'Hi.';
+  });
+  void conv.expect(say('hello Ben'));
+  await settle();
+  conv.stop();
+  void conv.expect(say('TARS hello'));
+  await settle();
+  assert.equal(asked, 0);
+});
+
+timed('an announcement does not wait again when the call has been quiet for a while', async (t) => {
+  const { conv, clips, logs } = setup(() => lines('x'));
+  conv.captioned();
+  t.mock.timers.tick(1500);
+  void conv.announce('Lunch is at one.');
+  await settle();
+  assert.deepEqual(clips.map((c) => c.text), ['Lunch is at one.']);
+  assert.deepEqual(logs.filter((l) => l.type === 'announce-sound').map((l) => l.data), [{ afterReadyMs: 0 }]);
+});
+
+timed('a task that cannot start gives the apology instead of silence', async () => {
+  const { conv, clips } = setup(async function* () {
+    yield () => {
+      throw new Error('no task');
+    };
+  });
+  void conv.heard(say('TARS delete the test'));
+  await settle();
+  assert.deepEqual(clips.map((c) => c.text), [APOLOGY]);
+});
+
+timed('a reply stops after three sentences, and the model is told to stop too', async () => {
+  let signal!: AbortSignal;
+  const { conv, clips } = setup((_history, s) => {
+    signal = s;
+    return lines('One. ', 'Two. ', 'Three. ', 'Four. ', 'Five.');
+  });
+  void conv.heard(say('TARS, who are you?'));
+  await settle();
+  assert.deepEqual(clips.map((c) => c.text), ['One.', 'Two.', 'Three.']);
+  assert.equal(signal.aborted, true);
+});
+
+timed('the result of a task is said in full', async (t) => {
+  const { conv, clips } = setup(() => lines('x'));
+  void conv.announce('One. Two. Three. Four. Five.');
+  await pass(t, 1700);
+  assert.equal(clips.length, 5);
+});
+
+timed('a sentence that denies being an AI is never said', async () => {
+  for (const [text, want] of [
+    ["I'm not an AI.", 'I am an AI.'],
+    ['I am not a robot, Ana.', 'I am an AI.'],
+    ["I'm a human like you.", 'I am an AI.'],
+    ['I\u2019m a real person.', 'I am an AI.'],
+    ["I'm an AI, not a human.", "I'm an AI, not a human."],
+    ["I'm not a fan of Mondays.", "I'm not a fan of Mondays."],
+  ]) {
+    const { conv, clips } = setup(() => lines(text));
+    void conv.heard(say('TARS, what do you think of Mondays?'));
+    await settle();
+    assert.deepEqual(clips.map((c) => c.text), [want]);
+  }
+});
+
+timed('words added before the answer starts belong to the same request', async () => {
+  const asked: string[] = [];
+  const started: string[] = [];
+  const sorted = deferred<void>();
+  const { conv, clips } = setup(async function* (history, signal) {
+    const text = history.at(-1)!.text;
+    asked.push(text);
+    if (asked.length < 3) await Promise.race([sorted.promise, aborted(signal)]);
+    if (signal.aborted) return;
+    yield () => {
+      started.push(text);
+      return 'Let me check.';
+    };
+  });
+  void conv.heard(say('TARS, delete the standup.'));
+  await settle();
+  void conv.heard(say('Yeah, TARS.'));
+  await settle();
+  void conv.heard(say('TARS, the one on Friday.'));
+  await settle();
+  assert.deepEqual(started, ['TARS, delete the standup. Yeah, TARS. TARS, the one on Friday.']);
+  assert.equal(clips.length, 1);
+});
+
+timed('a request that already started, or that someone else made, is not repeated', async () => {
+  const asked: Line[][] = [];
+  const { conv } = setup(async function* (history, signal) {
+    asked.push(history);
+    if (history.at(-1)!.speaker === 'Ben') await aborted(signal);
+    else yield () => 'Let me check.';
+  });
+  void conv.heard(say('TARS, delete the standup.'));
+  await settle();
+  void conv.heard(say('TARS, thanks.', 'Ben'));
+  await settle();
+  void conv.heard(say('TARS, how are you?'));
+  await settle();
+  assert.deepEqual(asked.map((h) => h.at(-1)!.text), ['TARS, delete the standup.', 'TARS, thanks.', 'TARS, how are you?']);
+  assert.equal(asked[2].length, 3);
+});
+
+timed('a person who calls themselves by the name of the agent is told apart from it', async () => {
+  let seen: Line[] = [];
+  const { conv } = setup((history) => {
+    seen = history;
+    return lines('Yes.');
+  });
+  void conv.heard(say('Should I delete the standup?', 'tars '));
+  await settle();
+  void conv.heard(say('Yes, TARS.'));
+  await settle();
+  assert.deepEqual(seen.map((l) => l.speaker), ['tars  (guest)', 'Ana']);
 });

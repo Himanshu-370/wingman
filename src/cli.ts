@@ -5,13 +5,17 @@ import { createInterface, type Interface } from 'node:readline';
 import { parseArgs as parseFlags } from 'node:util';
 import { generateText } from 'ai';
 import { loadAgent } from './agent.ts';
-import { reply } from './brain.ts';
+import { runTask } from './back.ts';
+import { CHECKING, reply } from './brain.ts';
 import { Conversation, type Meeting } from './conversation.ts';
+import { fixName } from './gate.ts';
+import { Jobs } from './jobs.ts';
 import { joinMeet } from './joiner.ts';
 import { resolveModel } from './models.ts';
 import { loadSettings, requireKey } from './settings.ts';
-import { Turns } from './turns.ts';
-import { kokoroVoice, sayVoice, type Voice } from './voice.ts';
+import { openToolbox, type Toolbox } from './toolbox.ts';
+import { Turns, type Utterance } from './turns.ts';
+import { kokoroVoice, prepared, sayVoice, type Voice } from './voice.ts';
 
 const USAGE = 'Usage: wingman join <agent> <meet link>';
 const MEET = /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}(?:[/?#]|$)/;
@@ -19,7 +23,7 @@ const MEET = /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}(?:[/?#]|$
 // Names, captions, provider errors and model text come from strangers or a model: drop control characters, hide keys, keep it short.
 function clean(text: string, max = 1000): string {
   let out = text;
-  for (const name of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']) {
+  for (const name of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'COMPOSIO_API_KEY']) {
     const value = process.env[name];
     if (value && value.length >= 8) out = out.split(value).join('[key]');
   }
@@ -43,6 +47,8 @@ function parseArgs(argv: string[]): { agentId: string; link: string } {
 
 // Kokoro's native threads make process.exit() abort on macOS (exit 134), so the normal exit path lets Node finish on its own.
 let rl: Interface | undefined;
+// Out here so that every way out of the program can close the tool programs.
+let toolbox: Toolbox | undefined;
 
 const median = (values: number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
@@ -50,16 +56,8 @@ const median = (values: number[]) => {
   return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
 };
 
-async function main(): Promise<void> {
-  const { agentId, link } = parseArgs(process.argv.slice(2));
-  if (!MEET.test(link)) throw new Error('The link must be a Google Meet link, such as https://meet.google.com/abc-defg-hij');
-  const agent = loadAgent(agentId);
-  const settings = loadSettings();
-  const front = settings.model.front;
-  requireKey(front);
-  const resolved = resolveModel(front);
-
-  // A tiny call first: it warms the local model and fails here, not after Chrome has opened.
+// A tiny call first: it warms a local model and fails here, not after Chrome has opened.
+async function checkModel(label: string, id: string, resolved: ReturnType<typeof resolveModel>): Promise<void> {
   try {
     await generateText({
       model: resolved.model,
@@ -70,9 +68,35 @@ async function main(): Promise<void> {
       abortSignal: AbortSignal.timeout(60_000),
     });
   } catch (error) {
-    const name = front.slice(front.indexOf('/') + 1);
-    const hint = front.startsWith('ollama/') ? ` Check that Ollama is running and that ${name} is pulled (ollama pull ${name}).` : '';
-    throw new Error(`Front model ${front} did not answer: ${detail(error, 120).replace(/\.+$/, '')}.${hint}`);
+    const name = id.slice(id.indexOf('/') + 1);
+    const hint = id.startsWith('ollama/') ? ` Check that Ollama is running and that ${name} is pulled (ollama pull ${name}).` : '';
+    throw new Error(`${label} model ${id} did not answer: ${detail(error, 120).replace(/\.+$/, '')}.${hint}`);
+  }
+}
+
+async function main(): Promise<void> {
+  const { agentId, link } = parseArgs(process.argv.slice(2));
+  if (!MEET.test(link)) throw new Error('The link must be a Google Meet link, such as https://meet.google.com/abc-defg-hij');
+  const agent = loadAgent(agentId);
+  const settings = loadSettings();
+  const usesTools = agent.tools.length > 0;
+  if (usesTools && !settings.allowed_speakers.some((name) => name.trim() && name.trim() !== 'Your Name')) {
+    throw new Error('allowed_speakers in settings.yaml has no name yet. Put your name there, as Meet shows it.');
+  }
+  const front = settings.model.front;
+  const back = settings.model.back ?? front;
+  requireKey(front);
+  if (usesTools) requireKey(back);
+  if (agent.tools.some((name) => settings.tools[name]?.composio)) requireKey('composio');
+  const resolved = resolveModel(front);
+  const resolvedBack = resolveModel(back, 'back');
+  await checkModel('Front', front, resolved);
+  if (usesTools) {
+    if (back !== front) await checkModel('Back', back, resolvedBack);
+    toolbox = await openToolbox(agent.tools, settings).catch((error: unknown) => {
+      const hint = detail(error).startsWith('Tool "calendar" ') ? ' See "Calendar and meetings" in the README.' : '';
+      throw new Error(`${detail(error, 600).replace(/\.+$/, '')}.${hint}`);
+    });
   }
 
   console.log(`Loading the ${agent.voice} voice. The first run downloads 326 MB.`);
@@ -83,6 +107,7 @@ async function main(): Promise<void> {
     console.warn(`Warning: the Kokoro voice did not load (${detail(error)}). Using the macOS say voice instead.`);
     voice = sayVoice();
   }
+  if (usesTools) voice = await prepared(voice, CHECKING).catch(() => voice);
 
   const runs = join('.wingman', 'runs');
   mkdirSync(runs, { recursive: true, mode: 0o700 }); // the run file is a transcript, so it stays private
@@ -115,16 +140,21 @@ async function main(): Promise<void> {
 
   let meeting: Meeting | undefined;
   let conversation: Conversation | undefined;
+  let jobs: Jobs | undefined;
   let stopping = false;
   let crashed = false;
   const controller = new AbortController();
 
-  const turns = new Turns((u) => {
+  const named = (u: Utterance) => ({ ...u, text: fixName(u.text, agent.name, agent.heard_as ?? []) });
+  const onDone = (said: Utterance) => {
+    const u = named(said);
+    if (u.text !== said.text) log('misheard', { text: said.text });
     heard++;
     console.log(`${clean(u.speaker) || '(no name)'}: ${clean(u.text)}`);
     // Not awaited: the next caption must not wait for a reply to be spoken.
     conversation?.heard(u).catch((error) => onLog('error', { where: 'heard', message: detail(error) }));
-  });
+  };
+  const turns = new Turns(onDone, undefined, (u) => void conversation?.expect(named(u)));
 
   // Starts when leaving starts. unref: it only fires if something else keeps Node alive, such as a leave that never returns.
   const deadline = () => {
@@ -136,14 +166,16 @@ async function main(): Promise<void> {
 
   async function finish(m: Meeting, code: number): Promise<void> {
     turns.stop();
+    jobs?.stop();
     conversation?.stop();
     const confirmed = await m.leave();
+    await toolbox?.close();
     log('leave', { confirmed });
     console.log(confirmed ? 'Meet confirmed that Wingman left.' : 'Could not confirm that Wingman left. Check the call.');
     console.log(`\nHeard ${heard} utterances, replied ${delays.length} times.`);
     if (delays.length) {
       const slowest = Math.max(...delays);
-      console.log(`Reply delay: median ${median(delays)} ms, slowest ${slowest} ms. Delays count from the last caption change; the real wait can be up to 1.2 s longer.`);
+      console.log(`Reply delay: median ${median(delays)} ms, slowest ${slowest} ms. Delays count from the last caption change. Captions trail the voice, so the real wait is a little longer.`);
       log('summary', { heard, replies: delays.length, medianMs: median(delays), slowestMs: slowest });
     } else {
       log('summary', { heard, replies: 0 });
@@ -193,6 +225,7 @@ async function main(): Promise<void> {
   process.on('SIGHUP', stop);
   process.on('uncaughtException', crash);
   process.on('unhandledRejection', crash);
+  process.on('exit', () => void toolbox?.close()); // also after the forced exit above
 
   console.log('Tell people in the call that Wingman is listening: it hears everything said.');
   let m: Meeting;
@@ -201,11 +234,19 @@ async function main(): Promise<void> {
       name: `${agent.name} (AI)`,
       profile: join('.wingman', 'profile'),
       signal: controller.signal,
+      captionLanguage: settings.caption_language,
+      onNote: (text) => {
+        console.log(clean(text));
+        log('note', { text });
+      },
       onState: (state) => {
         console.log(`Call state: ${state}`);
         log('state', { state });
       },
-      onCaption: (c) => turns.update(c),
+      onCaption: (c) => {
+        conversation?.captioned();
+        turns.update(c);
+      },
       onSpeaking: (name, on) => conversation?.speaking(name, on),
       onEnd: () => {
         console.log('The call ended.');
@@ -214,6 +255,7 @@ async function main(): Promise<void> {
     });
   } catch (error) {
     if (controller.signal.aborted) {
+      await toolbox?.close();
       console.log('Join cancelled.');
       process.exitCode = crashed ? 1 : 0;
       rl?.close();
@@ -226,9 +268,30 @@ async function main(): Promise<void> {
     agentName: agent.name,
     meeting: m,
     voice,
-    think: (history, signal) => reply({ agent, resolved, history, signal }),
+    think: (history, signal) =>
+      reply({
+        agent,
+        resolved,
+        history,
+        signal,
+        handOver: jobs && (() => jobs!.request(history)),
+        working: jobs?.working,
+        unspoken: jobs?.unspokenFor(history[history.length - 1].speaker),
+      }),
     log: onLog,
   });
+  if (toolbox) {
+    const talk = conversation;
+    jobs = new Jobs({
+      allowed: settings.allowed_speakers,
+      toolbox,
+      run: (tools, history, request, signal) =>
+        runTask({ agent, resolved: resolvedBack, tools, history, allowed: settings.allowed_speakers, request, now: new Date(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, signal }),
+      announce: (text, signal) => talk.announce(text, signal),
+      print: (text) => console.log(`  ${clean(text)}`),
+      log: onLog,
+    });
+  }
   if (stopping) {
     void finish(m, crashed ? 1 : 0);
     return;
@@ -237,7 +300,8 @@ async function main(): Promise<void> {
   log('joined', { agent: agent.name, link });
 }
 
-main().catch((error) => {
+main().catch(async (error) => {
+  await toolbox?.close();
   console.error(detail(error, 400));
   process.exitCode = 1;
   rl?.close();

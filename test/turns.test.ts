@@ -39,3 +39,22 @@ test('a gap of just over a second does not split a question', (t) => {
   t.mock.timers.tick(1200);
   assert.deepEqual(done, ['What is your purpose?']);
 });
+
+test('a short pause gives an early hint with the same words, and the end still comes later', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const events: string[] = [];
+  const turns = new Turns((u) => events.push(`end ${u.text}`), 1200, (u) => events.push(`early ${u.text}`));
+  const say = (text: string) => turns.update({ id: 1, speaker: 'Me', text });
+  say('What is');
+  t.mock.timers.tick(399);
+  say('What is your');
+  t.mock.timers.tick(400);
+  assert.deepEqual(events, ['early What is your']);
+  say('What is your purpose?');
+  t.mock.timers.tick(1200);
+  assert.deepEqual(events.slice(1), ['early What is your purpose?', 'end What is your purpose?']);
+  say('What is your purpose? Go');
+  turns.stop();
+  t.mock.timers.tick(5000);
+  assert.equal(events.length, 3);
+});

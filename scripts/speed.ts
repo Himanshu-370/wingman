@@ -54,7 +54,7 @@ async function opening(modelId: string, question: string): Promise<{ sentence: s
     resolved: resolveModel(modelId),
     history: [{ speaker: 'Ana', text: question }],
     signal: abort.signal,
-  });
+  }) as AsyncIterable<string>; // it only hands over functions when it gets handOver
   for await (const sentence of sentences(chunks)) {
     const ms = performance.now() - start;
     abort.abort(); // the rest of the reply is not needed for this measure

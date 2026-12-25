@@ -35,9 +35,9 @@ function textModel(chunks: string[]) {
 
 const resolved = (model: unknown) => ({ model: model as never, providerOptions: {} });
 
-async function collect(iterable: AsyncIterable<string>): Promise<string[]> {
+async function collect(iterable: AsyncIterable<string | (() => string)>): Promise<string[]> {
   const out: string[] = [];
-  for await (const part of iterable) out.push(part);
+  for await (const part of iterable) out.push(typeof part === 'function' ? part() : part);
   return out;
 }
 
@@ -116,7 +116,7 @@ test('an aborted reply stops quietly', async () => {
       }),
     }),
   });
-  const parts: string[] = [];
+  const parts: unknown[] = [];
   for await (const part of reply({ agent, resolved: resolved(model), history: [], signal: controller.signal })) {
     parts.push(part);
     controller.abort();
@@ -164,7 +164,7 @@ test('a model error after some text yields that text, then throws', async () => 
       }),
     }),
   });
-  const parts: string[] = [];
+  const parts: unknown[] = [];
   await assert.rejects(async () => {
     for await (const part of reply({ agent, resolved: resolved(model), history: [], signal: new AbortController().signal })) parts.push(part);
   }, /connection dropped/);
@@ -234,4 +234,153 @@ test('only the last line of the history decides', async () => {
   const parts = await collect(reply({ agent, resolved: resolved(model), history, signal: new AbortController().signal }));
   assert.deepEqual(parts, ['ok']);
   assert.equal(seen.calls, 1);
+});
+
+// Answers the sorting question with `kind`, then streams `text` as the reply.
+function sortingModel(kind: string, text = 'ok') {
+  const seen: { sorted: string[]; streamed: string[]; tools: number } = { sorted: [], streamed: [], tools: 0 };
+  const model = new MockLanguageModelV4({
+    doGenerate: async (options) => {
+      seen.sorted.push(JSON.stringify(options.prompt));
+      return { content: [{ type: 'text', text: kind }], finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [] };
+    },
+    doStream: async (options) => {
+      seen.streamed.push(JSON.stringify(options.prompt));
+      seen.tools += options.tools?.length ?? 0;
+      return {
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'text-start', id: 't' },
+            { type: 'text-delta', id: 't', delta: text },
+            { type: 'text-end', id: 't' },
+            { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, logprobs: undefined, usage },
+          ],
+        }),
+      };
+    },
+  });
+  return { model, seen };
+}
+
+const ask: Line[] = [{ speaker: 'Ana', text: 'What is on my calendar?' }];
+const never = new AbortController().signal;
+
+test('without a handover nothing is sorted and the prompt is the old one', async () => {
+  const { model, seen } = sortingModel('TASK');
+  assert.deepEqual(await collect(reply({ agent, resolved: resolved(model), history: ask, signal: never })), ['ok']);
+  assert.equal(seen.sorted.length, 0);
+  assert.match(instructions(agent), /You have no tools yet\./);
+});
+
+test('a task is handed over once, and only its line is said', async () => {
+  for (const kind of ['TASK', ' task.']) {
+    const { model, seen } = sortingModel(kind);
+    let runs = 0;
+    const handOver = () => {
+      runs++;
+      return 'Let me check.';
+    };
+    assert.deepEqual(await collect(reply({ agent, resolved: resolved(model), history: ask, signal: never, handOver })), ['Let me check.']);
+    assert.equal(runs, 1);
+    assert.equal(seen.streamed.length, 0);
+  }
+});
+
+test('anything else gets a normal reply that admits it cannot see calendars', async () => {
+  for (const kind of ['CHAT', '', 'I am not sure']) {
+    const { model, seen } = sortingModel(kind);
+    let runs = 0;
+    const handOver = () => {
+      runs++;
+      return 'x';
+    };
+    assert.deepEqual(await collect(reply({ agent, resolved: resolved(model), history: ask, signal: never, handOver })), ['ok']);
+    assert.equal(runs, 0);
+    assert.match(seen.streamed[0], /You cannot see calendars/);
+    assert.match(seen.streamed[0], /only say: Sorry, could you say that again\?/);
+    assert.doesNotMatch(seen.streamed[0], /You have no tools yet/);
+    assert.match(seen.streamed[0], /You are an AI\./);
+  }
+});
+
+test('sorting sees the last line and the few lines before it', async () => {
+  const { model, seen } = sortingModel('CHAT');
+  const history: Line[] = [...Array.from({ length: 9 }, (_, i) => ({ speaker: 'Ben', text: `line ${i + 1}` })), { speaker: 'Ana', text: 'the\nsecond one' }];
+  await collect(reply({ agent, resolved: resolved(model), history, signal: never, handOver: () => 'x' }));
+  assert.match(seen.sorted[0], /Last line: Ana: the second one/);
+  assert.match(seen.sorted[0], /Ben: line 5\\n/);
+  assert.doesNotMatch(seen.sorted[0], /Ben: line 4\\n/);
+});
+
+test('a request aborted while it is being sorted is not handed over, and nothing is said', async () => {
+  const controller = new AbortController();
+  const model = new MockLanguageModelV4({
+    doGenerate: async () => {
+      controller.abort();
+      return { content: [{ type: 'text', text: 'TASK' }], finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [] };
+    },
+  });
+  let runs = 0;
+  const handOver = () => {
+    runs++;
+    return 'x';
+  };
+  assert.deepEqual(await collect(reply({ agent, resolved: resolved(model), history: ask, signal: controller.signal, handOver })), []);
+  assert.equal(runs, 0);
+});
+
+test('a sorting error is passed on', async () => {
+  const model = new MockLanguageModelV4({
+    doGenerate: async () => {
+      throw new Error('model is down');
+    },
+  });
+  await assert.rejects(collect(reply({ agent, resolved: resolved(model), history: ask, signal: never, handOver: () => 'x' })), /model is down/);
+});
+
+test('the prompt names a running task and an unspoken result only when there is one', async () => {
+  const { model, seen } = sortingModel('CHAT');
+  const o = { agent, resolved: resolved(model), history: ask, signal: never, handOver: () => 'x' };
+  await collect(reply({ ...o, working: 'Ana: move\nlunch', unspoken: 'Lunch is\nat one.' }));
+  assert.match(seen.streamed[0], /You are still working on this request: Ana: move lunch\. It is not finished\./);
+  assert.match(seen.streamed[0], /You found this for the person speaking now, but were cut off before saying all of it: Lunch is at one\./);
+  await collect(reply(o));
+  assert.doesNotMatch(seen.streamed[1], /still working on|were cut off/);
+});
+
+test('questions about being an AI get the fixed answer with a handover too', async () => {
+  const { model, seen } = sortingModel('TASK');
+  const parts = await collect(reply({ agent, resolved: resolved(model), history: [{ speaker: 'Ana', text: 'Are you an AI?' }], signal: never, handOver: () => 'x' }));
+  assert.deepEqual(parts, ['I am an AI.']);
+  assert.equal(seen.sorted.length, 0);
+});
+
+test('an answer to the question a task ended with is handed over without sorting', async () => {
+  const tars = (text: string): Line => ({ speaker: 'TARS', text });
+  const asked = [ask[0], tars('Let me check.'), tars('There are two.'), tars('Priya or Omar?')];
+  const raj: Line = { speaker: 'Ana', text: 'Omar.' };
+  for (const [history, sorted] of [
+    [[...asked, raj], 0],
+    [[ask[0], tars('Let me check.'), tars('Lunch is at one.'), raj], 1], // it did not ask anything
+    [[ask[0], tars('Fine, and you?'), raj], 1], // small talk, not a task
+    [[...asked, { speaker: 'Ben', text: 'Hm.' }, raj], 1], // the talk moved on
+  ] as const) {
+    const { model, seen } = sortingModel('CHAT');
+    const parts = await collect(reply({ agent, resolved: resolved(model), history: [...history], signal: never, handOver: () => 'Let me check.' }));
+    assert.deepEqual(parts, [sorted ? 'ok' : 'Let me check.']);
+    assert.equal(seen.sorted.length, sorted);
+  }
+});
+
+test('the agent hears which apps it can use only when someone asks about it', async () => {
+  const prompt = async (text: string) => {
+    const { model, seen } = sortingModel('CHAT');
+    await collect(reply({ agent: { ...agent, tools: ['calendar', 'music'] }, resolved: resolved(model), history: [{ speaker: 'Ana', text }], signal: never, handOver: () => 'x' }));
+    return seen.streamed[0];
+  };
+  for (const text of ['Um. Who are you?', 'So, what can you do?', 'Um, how do you think you can help us, uh, by being on the call?']) assert.match(await prompt(text), /change things in: calendar, music\./, text);
+  for (const text of ['Clear my Friday.', 'What do you think of Mondays?']) {
+    assert.doesNotMatch(await prompt(text), /change things in/, text);
+    assert.match(await prompt(text), /You cannot see calendars/);
+  }
 });

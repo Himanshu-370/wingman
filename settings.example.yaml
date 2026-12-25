@@ -1,6 +1,16 @@
 # Copy this file to settings.yaml and edit it. settings.yaml stays on your machine.
-allowed_speakers: [Your Name]   # who may trigger actions (not used yet)
+allowed_speakers: [Your Name]   # who may trigger actions (exactly as Meet shows them)
+# caption_language: en-IN        # the kind of English (or other language) you speak, so that Meet's captions fit it better: en-US, en-GB, en-IN, ...
 model:
   front: ollama/qwen3.5:4b      # small, fast model that runs locally
   # front: anthropic/claude-haiku-5-5   # hosted alternative, needs ANTHROPIC_API_KEY in keys.env
-tools: {}                        # not used yet; for example: calendar: <how to start this MCP server>
+  # back: anthropic/claude-sonnet-5-6     # does the tasks; without it, front does them
+tools: {}
+# To use your Google Calendar and Meet links, follow "Calendar and meetings" in the README, delete the line above and uncomment this:
+# tools:
+#   calendar:
+#     composio: [googlecalendar, googlemeet]   # needs COMPOSIO_API_KEY in keys.env
+#     check: GOOGLECALENDAR_LIST_CALENDARS     # called once at the start, to see that it works
+#     read: [GOOGLECALENDAR_LIST_CALENDARS, GOOGLECALENDAR_EVENTS_LIST, GOOGLECALENDAR_FIND_EVENT, GOOGLECALENDAR_EVENTS_GET]
+#     change: [GOOGLECALENDAR_CREATE_EVENT, GOOGLECALENDAR_PATCH_EVENT, GOOGLECALENDAR_DELETE_EVENT, GOOGLEMEET_CREATE_MEET]   # these run at once, without asking you
+#     set: { send_updates: none }              # no emails to guests, unless the request asks for them

@@ -37,6 +37,7 @@ test('a full agent file gives every field and a trimmed persona', () => {
     writeFile(dir, 'tars.md', [
       '---',
       'name: TARS',
+      'heard_as: [taurus, stars]',
       'voice: am_michael',
       'humor: 75',
       'honesty: 90',
@@ -49,6 +50,7 @@ test('a full agent file gives every field and a trimmed persona', () => {
     ].join('\n'));
     assert.deepEqual(loadAgent('tars', dir), {
       name: 'TARS',
+      heard_as: ['taurus', 'stars'],
       voice: 'am_michael',
       humor: 75,
       honesty: 90,
@@ -254,6 +256,99 @@ test('broken YAML in an agent file does not quote the source', () => {
     const message = messageOf(() => loadAgent('x', dir));
     assert.doesNotMatch(message, /secret-text/);
     assert.doesNotMatch(message, CONTROL);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+const CALENDAR = `    command: node
+    args: [build/index.js]
+    env:
+      GOOGLE_OAUTH_CREDENTIALS: /Users/you/keys.json
+    check: list-calendars
+    read: [list-calendars, list-events, get-event]
+    change: [create-event, update-event]
+`;
+
+// Loads a settings.yaml with this text under tools: calendar:.
+function withTool(tool: string, fn: (load: () => ReturnType<typeof loadSettings>) => void, name = 'calendar'): void {
+  const dir = tempDir();
+  try {
+    writeFile(dir, 'settings.yaml', `allowed_speakers: [Pat]\nmodel:\n  front: ollama/x\ntools:\n  ${name}:\n${tool}`);
+    fn(() => loadSettings(dir));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
+test('a full tool block loads', () => {
+  withTool(CALENDAR, (load) => {
+    assert.deepEqual(load().tools, {
+      calendar: {
+        command: 'node',
+        args: ['build/index.js'],
+        env: { GOOGLE_OAUTH_CREDENTIALS: '/Users/you/keys.json' },
+        check: 'list-calendars',
+        read: ['list-calendars', 'list-events', 'get-event'],
+        change: ['create-event', 'update-event'],
+        set: {},
+      },
+    });
+  });
+});
+
+test('a tool needs only a command', () => {
+  withTool('    command: node\n', (load) => {
+    assert.deepEqual(load().tools, { calendar: { command: 'node', args: [], env: {}, read: [], change: [], set: {} } });
+  });
+});
+
+test('mistakes in a tool block throw one line naming the field', () => {
+  const cases: [string, RegExp][] = [
+    ['    args: [x]\n', /tools\.calendar": needs either command or composio/],
+    ['    command: node\n    composio: [gmail]\n', /needs either command or composio/],
+    ['    composio: []\n', /tools\.calendar\.composio/],
+    ['    composio: [gmail]\n    set: { a: [1] }\n', /tools\.calendar\.set\.a/],
+    [`${CALENDAR}    shell: true\n`, /"shell" is not allowed/],
+    [CALENDAR.replace('list-events,', 'update-event,'), /"update-event" is in both read and change/],
+    [CALENDAR.replace('check: list-calendars', 'check: ping'), /"ping" must be listed under read/],
+  ];
+  for (const [text, pattern] of cases) {
+    withTool(text, (load) => {
+      const message = messageOf(load);
+      assert.match(message, pattern);
+      assert.doesNotMatch(message, /\n/);
+    });
+  }
+});
+
+test('a tool name with odd characters is refused without echoing them', () => {
+  withTool('    command: node\n', (load) => assert.doesNotMatch(messageOf(load), CONTROL), '"a\\e[31m"');
+});
+
+test('apps through Composio load, and need the Composio key', () => {
+  withTool('    composio: [googlecalendar]\n    set: { send_updates: none }\n', (load) => {
+    assert.deepEqual(load().tools, { calendar: { composio: ['googlecalendar'], args: [], env: {}, read: [], change: [], set: { send_updates: 'none' } } });
+  });
+  const saved = process.env.COMPOSIO_API_KEY;
+  delete process.env.COMPOSIO_API_KEY;
+  try {
+    assert.throws(() => requireKey('composio'), /COMPOSIO_API_KEY is not set/);
+  } finally {
+    if (saved !== undefined) process.env.COMPOSIO_API_KEY = saved;
+  }
+});
+
+test('a caption language is optional and has to look like a language tag', () => {
+  const dir = tempDir();
+  try {
+    const load = (line: string) => {
+      writeFile(dir, 'settings.yaml', `allowed_speakers: [Pat]\nmodel:\n  front: ollama/x\n${line}`);
+      return loadSettings(dir).caption_language;
+    };
+    assert.equal(load(''), undefined);
+    assert.equal(load('caption_language: en-IN\n'), 'en-IN');
+    assert.match(messageOf(() => load('caption_language: "Indian English"\n')), /field "caption_language"/);
   } finally {
     rmSync(dir, { recursive: true });
   }

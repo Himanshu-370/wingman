@@ -3,11 +3,12 @@ import { join } from 'node:path';
 import YAML from 'yaml';
 import { z } from 'zod';
 
-export type Agent = { name: string; voice: string; humor?: number; honesty?: number; tools: string[]; persona: string };
+export type Agent = { name: string; heard_as?: string[]; voice: string; humor?: number; honesty?: number; tools: string[]; persona: string };
 
 // Agent files can come from strangers, so unknown fields are rejected rather than ignored.
 const FrontMatter = z.strictObject({
   name: z.string().trim().min(1).max(40).regex(/^\P{C}+$/u),
+  heard_as: z.array(z.string().trim().min(1).max(40)).optional(), // how captions get the name wrong
   voice: z.string().regex(/^[a-z0-9_]+$/i).default('af_heart'),
   humor: z.number().min(0).max(100).optional(),
   honesty: z.number().min(0).max(100).optional(),
