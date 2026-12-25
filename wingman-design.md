@@ -164,7 +164,7 @@ Open Meetings uses its own transcription for calls without captions, such as pho
 
 ## 8. Safety
 
-- **Anyone in the call can talk to it, and captions are untrusted text.** A guest could say "TARS, delete the meeting". So only `allowed_speakers` can trigger actions, and anything that changes something or messages someone needs a yes first (agreed). A display name can be faked, so for risky actions the yes is typed in your terminal.
+- **Anyone in the call can talk to it, and captions are untrusted text.** A guest could say "TARS, delete the meeting". So only `allowed_speakers` can trigger actions. They then happen at once: the typed yes was removed on 2026-12-25, because nobody watches the terminal during a call. Accepted risk: a display name can be faked, so someone using a listed name can change things. The README says to list one person and to let in only people you know.
 - It asks to join under a name that says it is an AI, such as "TARS (AI)". Meet can show another name instead (it showed "tars" on 2026-12-24), so the name alone is not enough. People in the call should be told it is listening.
 - Transcripts stay on your machine.
 - Keys, the browser profile and transcripts are git-ignored from the first commit.
@@ -261,16 +261,43 @@ One person and the bot, with a real Google Calendar through Composio and `claude
 
 Fixed after it: the agent read the time zone out loud, and the yes prompt showed the whole raw event with times in UTC. It now shows chosen fields in local time.
 
-Not tried yet: a move with a yes, talking while it works, asking for the rest of a cut-off answer, two events with the same name, no answer to the prompt, leaving with Ctrl+C, and a group call.
+Not tried yet: talking while it works, asking for the rest of a cut-off answer, two events with the same name, leaving with Ctrl+C, and a group call.
+
+### After that call: no typed yes, sooner replies, misheard names (2026-12-25)
+
+The user found the typed yes too much work, the replies slow, and the name often misheard.
+
+**Changes happen at once.** If one fails or gets no answer, the same task changes nothing more, so nothing is made twice. In the task trial (19 made-up requests, 3 times each), 12 of the 57 runs were cut-off requests or "I already cancelled it". None of them changed anything.
+
+| Back model | Right | Wrong changes | Time per task |
+|---|---|---|---|
+| `claude-sonnet-5-6` | 56 of 57 | 0 | median 2.6 s, slowest 6.0 s |
+| `claude-haiku-5-5` | 50 of 57 | 0 | median 2.7 s, slowest 7.3 s |
+
+So the back stays Sonnet: Haiku was not faster here.
+
+**Where the time went, and what changed**
+
+| Cause | Change | Measured |
+|---|---|---|
+| The library read Meet's captions once a second | Five times a second | 5 reads in 5 s became 25, in a real Chrome with a made-up page |
+| Thinking started after the 1.2 s pause | It starts 0.4 s into the pause and is thrown away if the person goes on. A task itself still waits for the full pause | "Let me check.": 1.7 to 1.8 s became 1.2 s. Chat: 2.1 to 2.4 s became 1.6 to 1.7 s |
+| "Let me check." was turned into speech each time | Made once at the start | Included in the line above |
+| A finished task waited 1.5 s more, even in a silent call | It counts the silence that already passed | Up to 1.5 s sooner |
+| Before a move or delete, the event was read again to show it | Not needed without the yes | About 1.1 s per change |
+
+The reply times count from the last caption change to the first sound, with the real local model and voice but a made-up call. The 1.2 s pause stays: a shorter one cut questions in half, and half a request could now change something.
+
+**Names.** An agent file can list how captions get its name wrong (`heard_as`). Those count only where someone is calling the agent, so "the stars are out" does not wake it. `caption_language` in `settings.yaml` sets the language Meet writes the bot's captions in. Neither has been tried in a real call yet.
 
 ### Phases
 
 | Phase | You can | Done when |
 |---|---|---|
 | **1. Talk** | Start an agent from its markdown file and have a spoken conversation | It answers in character, stops when interrupted, leaves cleanly, and delay is measured |
-| **2. Act** | Ask it to look something up or do something | It reads your calendar, asks before changing anything, and refuses people not on the list |
+| **2. Act** | Ask it to look something up or do something | It reads your calendar, makes the changes you ask for, and refuses people not on the list |
 | **3. Share** | Give Wingman to a stranger | `wingman new`, README, two or three example agents, and someone else gets it running |
-| **Later** | | A Claude Code session as the back, better name catching, Zoom, web page, audio transcription |
+| **Later** | | A Claude Code session as the back, Zoom, web page, audio transcription |
 
 Phase 1 starts with a speed check of Kokoro and two or three front models on your Mac, before the rest is written. Target **(proposed)**: first sound within 3 seconds of you finishing. The joining test took 2.0 to 2.4 s with no model, possibly up to 1.2 s more, so the 1 second pause will need tuning.
 
@@ -281,7 +308,7 @@ Phase 1 starts with a speed check of Kokoro and two or three front models on you
 - An agent is a markdown file. Bringing your own Claude Code session comes later, as an optional back.
 - Google Meet first. Zoom later.
 - Command line first. A web page later.
-- TARS asks before it changes something or messages someone.
+- TARS asks before it changes something or messages someone. (Reversed on 2026-12-25, see below.)
 
 **Agreed 2026-12-23 (final plan)**
 - Joining: approach A, behind our own interface (section 9).
@@ -293,4 +320,4 @@ Phase 1 starts with a speed check of Kokoro and two or three front models on you
 - The back model is `anthropic/claude-sonnet-5-6`. The front stays local. Calendar results and the recent conversation go to Anthropic when a task runs.
 - The front model sorts each request with a question of its own, CALENDAR or CHAT, instead of calling a tool.
 - The calendar comes from the community program `@cocal/google-calendar-mcp`, pinned to 2.8.1 and run locally.
-- Every calendar change needs a yes typed in the terminal. For lookups, a name on `allowed_speakers` is enough.
+- A name on `allowed_speakers` is enough for lookups and for changes. Changes needed a yes typed in the terminal until the first live call; the user removed that on 2026-12-25.
